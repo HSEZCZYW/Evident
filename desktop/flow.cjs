@@ -53,32 +53,66 @@ function looksLikeExperiment(entries) {
   )
 }
 
-async function scanRoot(root) {
+async function scanRoot(root, options = {}) {
+  const limit = Number.isFinite(options.limit) && options.limit > 0 ? Math.floor(options.limit) : 400
+  const depth = Number.isFinite(options.depth) && options.depth > 0 ? Math.floor(options.depth) : 1
   const found = []
+  const seen = new Set()
   let skipped = 0
+  const skipPattern = /^(node_modules|__pycache__|\.|venv)/
+  const push = (item) => {
+    if (seen.has(item.path)) return
+    seen.add(item.path)
+    found.push(item)
+  }
+  const reasonOf = (entries) =>
+    entries.find((e) => /^(task|任务|任务说明|plan)\.md$/i.test(e.name))?.name ||
+    entries.find((e) => /\.py$/i.test(e.name))?.name ||
+    entries.find((e) => /\.(csv|tsv|jsonl?)$/i.test(e.name))?.name ||
+    entries.find((e) => e.dir && /^(results?|analysis|figures?|logs?)$/i.test(e.name))?.name
+
   const dirents = await fsp.readdir(root, { withFileTypes: true })
   const self = dirents
     .filter((d) => d.isFile() || d.isDirectory())
     .map((d) => ({ name: d.name, dir: d.isDirectory() }))
-  if (looksLikeExperiment(self))
-    found.push({ name: path.basename(root), path: root, reason: '项目根目录符合实验约定' })
-  for (const dir of dirents.filter((d) => d.isDirectory() && !/^(node_modules|__pycache__|\.|venv)/.test(d.name)).slice(0, 400)) {
-    const full = path.join(root, dir.name)
+  if (looksLikeExperiment(self)) {
+    push({ name: path.basename(root), path: root, reason: '项目根目录符合实验约定' })
+  }
+
+  const readEntries = async (full) => {
     try {
-      const entries = (await fsp.readdir(full, { withFileTypes: true })).map((d) => ({
+      return (await fsp.readdir(full, { withFileTypes: true })).map((d) => ({
         name: d.name,
         dir: d.isDirectory(),
       }))
-      if (looksLikeExperiment(entries)) {
-        const reason =
-          entries.find((e) => /^(task|任务|任务说明|plan)\.md$/i.test(e.name))?.name ||
-          entries.find((e) => /\.py$/i.test(e.name))?.name ||
-          entries.find((e) => /\.(csv|tsv|jsonl?)$/i.test(e.name))?.name ||
-          entries.find((e) => e.dir && /^(results?|analysis|figures?|logs?)$/i.test(e.name))?.name
-        found.push({ name: dir.name, path: full, reason })
-      }
     } catch {
       skipped++
+      return null
+    }
+  }
+
+  const subdirs = (entries) =>
+    entries
+      .filter((e) => e.dir && !skipPattern.test(e.name))
+      .slice(0, limit)
+      .map((e) => e.name)
+
+  for (const name of subdirs(self)) {
+    const full = path.join(root, name)
+    const entries = await readEntries(full)
+    if (!entries) continue
+    if (looksLikeExperiment(entries)) {
+      push({ name, path: full, reason: reasonOf(entries) })
+      continue
+    }
+    if (depth < 2) continue
+    for (const childName of subdirs(entries)) {
+      const childFull = path.join(full, childName)
+      const childEntries = await readEntries(childFull)
+      if (!childEntries) continue
+      if (looksLikeExperiment(childEntries)) {
+        push({ name: childName, path: childFull, reason: reasonOf(childEntries) })
+      }
     }
   }
   return { found, skipped }
@@ -288,7 +322,7 @@ async function importTaskCsv(task, projectId, file) {
 }
 
 async function autoDiscover(store, projectId, root) {
-  const { found } = await scanRoot(root)
+  const { found } = await scanRoot(root, { depth: 2 })
   const project = store.get(projectId)
   const existing = new Set((project.tasks || []).map((t) => t.path + '|' + (t.remote || '')))
   const added = []
@@ -326,7 +360,7 @@ async function flow(data, { store, win }) {
       return result
     }
     case 'scanRoot':
-      return scanRoot(data.root)
+      return scanRoot(data.root, { depth: data.depth || 2, limit: data.limit })
     case 'fingerprint':
       return fingerprintResults(task, id)
     case 'stale': {

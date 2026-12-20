@@ -209,28 +209,50 @@ async function workspace(data, { store, dialog, win, shell }) {
     case 'list':
       return list(file)
     case 'discover': {
-      const dirs = (await list(file)).entries.filter(
-        (f) => f.dir && !/^(node_modules|__pycache__|\.|venv)/.test(f.name),
-      )
+      if (!remote) {
+        const { scanRoot } = require('./flow.cjs')
+        return scanRoot(file, { depth: 2, limit: 400 })
+      }
+      const skip = /^(node_modules|__pycache__|\.|venv)/
+      const dirs = (await list(file)).entries.filter((f) => f.dir && !skip.test(f.name))
       const found = []
+      const seen = new Set()
       let skipped = 0
-      for (const dir of dirs.slice(0, 200)) {
+      const reasonOf = (entries) => {
+        const task = entries.find((x) => /^(task|任务|任务说明|plan)\.md$/i.test(x.name))
+        const script = entries.find((x) => /\.py$/i.test(x.name) && !x.dir)
+        const artifacts = entries.filter(
+          (x) =>
+            /\.(csv|tsv|jsonl|xlsx)$/i.test(x.name) ||
+            (x.dir && /^(results?|analysis|outputs?|figures?|logs?|实验结果)$/i.test(x.name)),
+        )
+        if (task || artifacts.length || script) return task?.name || artifacts[0]?.name || script.name
+        return ''
+      }
+      const consider = async (dir) => {
         try {
           const { entries } = await list(dir.path)
-          const task = entries.find((x) => /^(task|任务|任务说明|plan)\.md$/i.test(x.name))
-          const script = entries.find((x) => /\.py$/i.test(x.name) && !x.dir)
-          const artifacts = entries.filter(
-            (x) =>
-              /\.(csv|tsv|jsonl|xlsx)$/i.test(x.name) ||
-              (x.dir && /^(results?|analysis|outputs?|figures?|logs?|实验结果)$/i.test(x.name)),
-          )
-          if (task || artifacts.length || script)
-            found.push({ ...dir, reason: task?.name || artifacts[0]?.name || script.name })
+          const reason = reasonOf(entries)
+          if (reason) {
+            if (!seen.has(dir.path)) {
+              seen.add(dir.path)
+              found.push({ ...dir, reason })
+            }
+            return true
+          }
+          return entries
         } catch {
           skipped++
+          return null
         }
       }
-      return { found, skipped: skipped + Math.max(0, dirs.length - 200) }
+      for (const dir of dirs.slice(0, 400)) {
+        const result = await consider(dir)
+        if (result === true || result == null) continue
+        const children = result.filter((f) => f.dir && !skip.test(f.name)).slice(0, 400)
+        for (const child of children) await consider(child)
+      }
+      return { found, skipped: skipped + Math.max(0, dirs.length - 400) }
     }
     case 'picture': {
       const ext = paths.extname(file).slice(1).toLowerCase()

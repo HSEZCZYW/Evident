@@ -419,6 +419,7 @@ function App() {
   const [target, setTarget] = useState()
   const [incoming, setIncoming] = useState()
   const [taskId, setTaskId] = useState('')
+  const [watchSeq, bumpWatch] = useState(0)
   const timer = useRef()
   const selected = useRef()
   const close = () => {
@@ -462,7 +463,10 @@ function App() {
     const unsubscribe = window.evident.subscribe(async (id) => {
       if (id !== selected.current) return
       const next = await invoke('refresh', { id })
-      if (selected.current === id) setState(next)
+      if (selected.current === id) {
+        setState(next)
+        bumpWatch((n) => n + 1)
+      }
     })
     function shortcut(e) {
       if (e.ctrlKey && e.key.toLowerCase() === 'k') {
@@ -522,6 +526,7 @@ function App() {
           go('files')
         },
         taskId,
+        watchSeq,
         focusTask: (id) => setTaskId(id || ''),
         openTask: (id, page = 'tasks') => {
           setTaskId(id || '')

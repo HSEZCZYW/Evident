@@ -23,8 +23,8 @@
 
 ### 任务发现与状态
 
-- 新增 `desktop/flow.cjs`：扫描项目根目录，识别 TASK.md、Python 脚本、CSV 和 `results/analysis/figures/logs`。
-- 「监视并发现」会关联新目录，并把根目录加入 `watchRoots`。本地目录变化通过 `fs.watch` 通知界面刷新。
+- 新增 `desktop/flow.cjs`：扫描项目根目录，识别 TASK.md、Python 脚本、CSV 和 `results/analysis/figures/logs`。默认调用可继续只看一级目录；「监视并发现」和「扫描项目」使用二级扫描，最多检查 400 个子目录。
+- 「监视并发现」会关联新目录，并把根目录加入 `watchRoots`。本地目录变化通过 `fs.watch` 通知界面，任务列表会重新 inspect 文件清单。
 - 任务状态统一为待运行、运行中、已完成、失败。队列任务可绑定 `taskId`。
 - 目录规范仍兼容旧项目：没有标准子目录时，继续按文件名和内容识别。
 
@@ -56,21 +56,21 @@
 
 ## 测试证据
 
-单元测试 `npm test`：11 项全部通过，包括跨任务去重、状态机、目录发现、禁止覆盖写入、源文件过期提醒、消融报告和散点图 PNG。
+单元测试 `npm test`：15 项全部通过，包括跨任务去重、状态机、目录发现、二级实验目录、禁止覆盖写入、源文件过期提醒、消融报告和散点图 PNG。
 
 开发态：
 
 - `node tests/desktop.cjs` 通过
-- `node tests/ide.cjs` 通过
+- `node tests/ide.cjs` 通过（上一轮）
 - `node tests/mixed.cjs` 通过（本机临时 SSH/SFTP）
-- `node tests/theme.cjs` 通过
-- `node tests/v050.cjs` 通过：自动发现 A01/B02，导入后生成 `analysis/report-*.md`，两个任务的相同 `Cora/Full/1` 同时保留
+- `node tests/theme.cjs` 通过（上一轮）
+- `node tests/v050.cjs` 通过：自动发现 A01/B02 和分组目录下的 C03，导入后生成 `analysis/report-*.md`，两个任务的相同 `Cora/Full/1` 同时保留；写入新的 `results/extra.csv` 后任务列表刷新为 2 个数据文件
 
 打包后：
 
-- `node tests/desktop.cjs --packaged` 通过
-- `node tests/v050.cjs --packaged` 通过
-- `node tests/ide.cjs --packaged` 通过
+- `node tests/desktop.cjs --packaged` 通过（上一轮）
+- `node tests/v050.cjs --packaged` 通过：本轮重建后再次通过，覆盖二级发现和结果文件刷新
+- `node tests/ide.cjs --packaged` 通过（上一轮）
 
 构建产物：
 
@@ -80,7 +80,6 @@
 ## 遗留问题
 
 - 远程目录不能像本地一样用 `fs.watch`，依赖手动刷新、手动同步或定时同步；定时同步要求应用保持打开且 SSH 仍连接。
-- 「扫描项目」仍沿用原来的远程/本机列表逻辑，一次最多检查 200 个子目录；本地「监视并发现」检查 400 个。
 - 远程任务在未同步出本地镜像前，不能直接把报告或图表写回服务器。
 - 旧记录如果没有 `taskId`，相同 dataset/method/seed 仍会按旧规则互相覆盖。
 - DeepSeek 分析需要用户主动发送，本轮没有做联网调用。
@@ -89,6 +88,6 @@
 ## 后续建议
 
 1. 为远程任务增加可取消的后台同步队列，并在断线后提示重新连接。
-2. 把扫描上限做成可配置，并支持二级实验目录。
+2. 把扫描上限做成界面可配置项。二级实验目录已经支持。
 3. 导入旧数据时提供一次性补绑任务的工具。
 4. 在真实项目副本上做一次只读验收，确认镜像同步不会碰到原始实验目录。

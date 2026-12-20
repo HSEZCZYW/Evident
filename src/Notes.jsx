@@ -262,7 +262,7 @@ export function NewTask({ data }) {
 }
 
 function TaskDetail({ task, summary, error, reload }) {
-  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask } = useApp()
+  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask, watchSeq } = useApp()
   const [tab, view] = useState('task')
   const [draft, edit] = useState('')
   const [writing, write] = useState(false)
@@ -298,7 +298,7 @@ function TaskDetail({ task, summary, error, reload }) {
     flow(p.id, 'stale', { taskId: task.id })
       .then((r) => setStale(r.stale || []))
       .catch(() => setStale([]))
-  }, [task.id, summary?.items?.length])
+  }, [task.id, summary?.items?.length, watchSeq])
   async function handoff() {
     const destination = (remote ? remote + ' ' : '') + file
     const brief = [
@@ -738,7 +738,7 @@ export function Discover() {
   )
 }
 export function Tasks() {
-  const { p, open, jobs } = useApp()
+  const { p, open, jobs, watchSeq } = useApp()
   const tasks = p.tasks || []
   const [selected, select] = useState('')
   const [filter, set] = useState('all')
@@ -768,7 +768,7 @@ export function Tasks() {
     return () => {
       cancel = true
     }
-  }, [revision, p.updated, JSON.stringify(tasks.map((t) => t.id))])
+  }, [revision, watchSeq, p.updated, JSON.stringify(tasks.map((t) => t.id))])
   const statusOf = (t) => taskStatus(t, index[t.id]?.summary, jobs)
   const visible = tasks.filter((t) => filter === 'all' || statusOf(t) === filter)
   const task = visible.find((t) => t.id === selected) || visible[0]
