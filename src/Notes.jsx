@@ -26,7 +26,9 @@ import {
   date,
 } from './ui'
 import { Plans } from './Research'
+import { taskStatus, TASK_STATUSES } from '../desktop/domain.mjs'
 const io = (id, op, data = {}) => invoke('workspace', { id, op, ...data })
+const flow = (id, op, data = {}) => invoke('flow', { id, op, ...data })
 export function Markdown({ text }) {
   return (
     <div className="markdown">
@@ -260,24 +262,43 @@ export function NewTask({ data }) {
 }
 
 function TaskDetail({ task, summary, error, reload }) {
-  const { p, change, open, files, toast } = useApp()
+  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask } = useApp()
   const [tab, view] = useState('task')
   const [draft, edit] = useState('')
   const [writing, write] = useState(false)
+  const [stale, setStale] = useState([])
+  const [remoteInfo, setRemote] = useState(null)
+  const [syncMin, setSync] = useState(String(task.syncMinutes || ''))
   const { path: file, remote } = task
   const items = summary?.items || []
   const reports = items.filter(
     (x) => /\.md$/i.test(x.name) && !/^(task|plan|任务说明)\.md$/i.test(x.name),
   )
+  const scripts = items.filter((x) => /\.py$/i.test(x.name))
+  const logs = items.filter((x) => /\.(log|txt|out|err)$/i.test(x.name))
+  const figures = items.filter((x) => /\.(png|pdf|svg|plot\.json)$/i.test(x.name) || /\.plot\.json$/i.test(x.name))
   const list =
     tab === 'analysis'
       ? reports
       : tab === 'results'
         ? items.filter((x) => /\.(csv|tsv|jsonl?|xlsx)$/i.test(x.name))
-        : items
+        : tab === 'scripts'
+          ? scripts
+          : tab === 'logs'
+            ? logs
+            : tab === 'figures'
+              ? figures
+              : items
   const runs = p.runs.filter((r) => r.taskId === task.id)
   const plan = p.plans.find((x) => x.id === task.plan)
-  const done = task.done ?? summary?.finished
+  const status = taskStatus(task, summary, jobs)
+  const done = status === 'done'
+  useEffect(() => {
+    focusTask(task.id)
+    flow(p.id, 'stale', { taskId: task.id })
+      .then((r) => setStale(r.stale || []))
+      .catch(() => setStale([]))
+  }, [task.id, summary?.items?.length])
   async function handoff() {
     const destination = (remote ? remote + ' ' : '') + file
     const brief = [
@@ -309,12 +330,30 @@ function TaskDetail({ task, summary, error, reload }) {
   return (
     <section className="box stack taskdetail">
       <div className="between wrap">
-        <h2>{task.title}</h2>
-        <div className="row">
+        <h2>
+          {task.title} · {TASK_STATUSES[status]}
+        </h2>
+        <div className="row wrap">
           <Button icon={RefreshCw} title="重新读取" onClick={reload} />
           <Button icon={FolderOpen} onClick={() => files(task)}>
             文件与终端
           </Button>
+          <Button onClick={() => analyze(task.id)}>结果分析</Button>
+          <Button
+            onClick={async () => {
+              const csv = items.find((x) => /\.(csv|tsv)$/i.test(x.name))
+              if (!csv) return toast('还没有可绘制的 CSV')
+              plot({
+                name: csv.name,
+                text: await io(p.id, 'text', { file: csv.path, remote }),
+                taskId: task.id,
+              })
+            }}
+          >
+            科研绘图
+          </Button>
+          <Button onClick={() => go('writing')}>论文归档</Button>
+          <Button onClick={() => go('plans')}>研究日志</Button>
           <Button tone={done ? '' : 'primary'} icon={Check} onClick={toggle}>
             {done ? '重新打开' : '标记完成'}
           </Button>
@@ -335,13 +374,75 @@ function TaskDetail({ task, summary, error, reload }) {
         </button>
       )}
       {error && <div className="error">{error}</div>}
+      {!!stale.length && (
+        <div className="error">
+          源文件已更新，请重新导入：{stale.map((f) => f.name).join('、')}
+        </div>
+      )}
+      {remote && (
+        <div className="box stack">
+          <b>远程实验</b>
+          <small>
+            {remote} · {file}
+            {task.mirror ? ' · 本地镜像 ' + task.mirror : ''}
+            {task.lastSync ? ' · 上次同步 ' + task.lastSync : ''}
+          </small>
+          <div className="row wrap">
+            <Button
+              onClick={async () => {
+                setRemote(await flow(p.id, 'checkRemote', { taskId: task.id }))
+                toast('已检查远程结果')
+              }}
+            >
+              检查远程结果
+            </Button>
+            <Button
+              tone="primary"
+              onClick={async () => {
+                const result = await flow(p.id, 'sync', { taskId: task.id })
+                toast('已同步 ' + result.copied.length + ' 个文件到本地镜像')
+                reload()
+              }}
+            >
+              手动同步
+            </Button>
+            <input
+              style={{ width: 88 }}
+              value={syncMin}
+              placeholder="分钟"
+              onChange={(e) => setSync(e.target.value)}
+            />
+            <Button
+              onClick={() =>
+                change(
+                  'tasks',
+                  p.tasks.map((t) =>
+                    t.id === task.id ? { ...t, syncMinutes: Number(syncMin) || 0 } : t,
+                  ),
+                )
+              }
+            >
+              定时同步
+            </Button>
+          </div>
+          {remoteInfo && (
+            <small>
+              远程数据 {remoteInfo.results} · 日志 {remoteInfo.logs} · 图 {remoteInfo.figures} · 报告{' '}
+              {remoteInfo.reports}
+            </small>
+          )}
+        </div>
+      )}
       {summary && (
         <>
           <div className="row wrap">
             <Tabs
               items={[
                 ['task', '任务说明'],
+                ['scripts', '脚本 ' + scripts.length],
                 ['results', '数据 ' + summary.results],
+                ['logs', '日志 ' + logs.length],
+                ['figures', '图表 ' + figures.length],
                 ['analysis', '分析 ' + reports.length],
                 ['all', '全部文件'],
               ]}
@@ -405,15 +506,52 @@ function TaskDetail({ task, summary, error, reload }) {
                 </>
               )}
               {!list.length && <p>该目录还没有相应文件。</p>}
+              {tab === 'results' &&
+                list
+                  .filter((x) => /\.(csv|tsv|jsonl?)$/i.test(x.name))
+                  .map((x) => (
+                    <div className="row wrap" key={x.path + '-act'}>
+                      <Button
+                        onClick={async () =>
+                          open('import', await io(p.id, 'results', { file: x.path, remote, taskId: task.id }))
+                        }
+                      >
+                        导入 {x.name} 到分析
+                      </Button>
+                      <Button
+                        onClick={async () =>
+                          plot({
+                            name: x.name,
+                            text: await io(p.id, 'text', { file: x.path, remote }),
+                            taskId: task.id,
+                          })
+                        }
+                      >
+                        绘制 {x.name}
+                      </Button>
+                    </div>
+                  ))}
               {list.map((x) => (
                 <button
                   className="projectline"
                   key={x.path}
-                  onClick={() =>
-                    /\.(xlsx|pdf|svg)$/i.test(x.name)
-                      ? files({ ...task, path: x.path.slice(0, x.path.lastIndexOf(x.name)) })
-                      : open('file', { ...x, remote, taskId: task.id })
-                  }
+                  onClick={async () => {
+                    if (/\.plot\.json$/i.test(x.name)) {
+                      const config = JSON.parse(await io(p.id, 'text', { file: x.path, remote }))
+                      const csv = items.find((f) => /\.(csv|tsv)$/i.test(f.name))
+                      if (!csv) return toast('缺少可重新绘制的 CSV')
+                      plot({
+                        name: csv.name,
+                        text: await io(p.id, 'text', { file: csv.path, remote }),
+                        taskId: task.id,
+                        config: config.config || config,
+                      })
+                      return
+                    }
+                    if (/\.(xlsx|pdf|svg)$/i.test(x.name))
+                      files({ ...task, path: x.path.slice(0, x.path.lastIndexOf(x.name)) })
+                    else open('file', { ...x, remote, taskId: task.id })
+                  }}
                 >
                   <FileText size={15} />
                   {x.path.slice(file.length + 1)}
@@ -423,6 +561,10 @@ function TaskDetail({ task, summary, error, reload }) {
           )}
         </>
       )}
+      <details>
+        <summary>运行记录</summary>
+        <RunLog task={task} />
+      </details>
       <details>
         <summary>目录管理</summary>
         <Button
@@ -437,6 +579,49 @@ function TaskDetail({ task, summary, error, reload }) {
         </Button>
       </details>
     </section>
+  )
+}
+function RunLog({ task }) {
+  const { p, change } = useApp()
+  const [command, setCommand] = useState(task.command || '')
+  const [params, setParams] = useState(task.paramsText || '')
+  const logs = task.runLog || []
+  return (
+    <div className="stack">
+      <Field label="运行命令">
+        <input value={command} onChange={(e) => setCommand(e.target.value)} />
+      </Field>
+      <Field label="参数">
+        <input value={params} onChange={(e) => setParams(e.target.value)} />
+      </Field>
+      <Button
+        onClick={() =>
+          change(
+            'tasks',
+            p.tasks.map((t) =>
+              t.id === task.id
+                ? {
+                    ...t,
+                    command,
+                    paramsText: params,
+                    runLog: [
+                      { at: new Date().toISOString(), command, params, outputs: task.path },
+                      ...(t.runLog || []),
+                    ].slice(0, 40),
+                  }
+                : t,
+            ),
+          )
+        }
+      >
+        记录本次运行
+      </Button>
+      {logs.map((row, i) => (
+        <small key={i}>
+          {row.at} · {row.command} · {row.params}
+        </small>
+      ))}
+    </div>
   )
 }
 export function Discover() {
@@ -471,7 +656,9 @@ export function Discover() {
   return (
     <Modal wide title="扫描项目目录">
       <div className="stack">
-        <p>检查前 200 个直接子目录，列出含任务书、结果表或分析目录的候选实验。仅关联所选路径。</p>
+        <p>
+          检查项目根目录及子目录，识别 TASK.md、Python 脚本、结果表和 results/analysis/figures/logs。关联后会监听目录变化。
+        </p>
         {server?.name && (
           <Select
             disabled={busy}
@@ -543,6 +730,7 @@ export function Discover() {
             ...selected.map((f) => item({ title: f.name, path: f.path, remote })),
             ...(p.tasks || []),
           ])
+          if (!remote && address) await change('watchRoots', [...new Set([...(p.watchRoots || []), address])])
           close()
         }}
       />
@@ -550,7 +738,7 @@ export function Discover() {
   )
 }
 export function Tasks() {
-  const { p, open } = useApp()
+  const { p, open, jobs } = useApp()
   const tasks = p.tasks || []
   const [selected, select] = useState('')
   const [filter, set] = useState('all')
@@ -565,7 +753,13 @@ export function Tasks() {
         try {
           value = { summary: await io(p.id, 'inspect', { file: t.path, remote: t.remote }) }
         } catch (e) {
-          value = { error: e.message }
+          if (t.mirror) {
+            try {
+              value = { summary: await io(p.id, 'inspect', { file: t.mirror, remote: '' }) }
+            } catch (err) {
+              value = { error: err.message }
+            }
+          } else value = { error: e.message }
         }
         if (!cancel) update((prev) => ({ ...prev, [t.id]: value }))
       }
@@ -574,18 +768,33 @@ export function Tasks() {
     return () => {
       cancel = true
     }
-  }, [revision, JSON.stringify(tasks.map((t) => t.id))])
-  const done = (t) => t.done ?? index[t.id]?.summary?.finished
-  const visible = tasks.filter((t) => filter === 'all' || (filter === 'done' ? done(t) : !done(t)))
+  }, [revision, p.updated, JSON.stringify(tasks.map((t) => t.id))])
+  const statusOf = (t) => taskStatus(t, index[t.id]?.summary, jobs)
+  const visible = tasks.filter((t) => filter === 'all' || statusOf(t) === filter)
   const task = visible.find((t) => t.id === selected) || visible[0]
   return (
     <>
       <Head
         title="实验任务"
-        subtitle={tasks.length + ' 个目录 · ' + tasks.filter(done).length + ' 个已完成'}
+        subtitle={
+          tasks.length +
+          ' 个目录 · ' +
+          tasks.filter((t) => statusOf(t) === 'done').length +
+          ' 个已完成'
+        }
       >
         <Button icon={FolderOpen} onClick={() => open('discover')}>
           扫描项目
+        </Button>
+        <Button
+          onClick={async () => {
+            const root = await invoke('directory')
+            if (!root) return
+            const result = await flow(p.id, 'discoverRoot', { root })
+            refresh(revision + 1)
+          }}
+        >
+          监视并发现
         </Button>
         <Button
           icon={Plus}
@@ -607,8 +816,10 @@ export function Tasks() {
           <Tabs
             items={[
               ['all', '全部'],
-              ['open', '待办'],
-              ['done', '完成'],
+              ['pending', '待运行'],
+              ['running', '运行中'],
+              ['done', '已完成'],
+              ['failed', '失败'],
             ]}
             value={filter}
             onChange={set}
@@ -623,14 +834,12 @@ export function Tasks() {
               >
                 <b>{t.title}</b>
                 <small>
-                  {t.remote ? 'SSH' : '本机'} ·{' '}
-                  {done(t)
-                    ? '已完成'
-                    : index[t.id]?.error
-                      ? '目录离线'
-                      : s
-                        ? s.results + ' 个数据文件'
-                        : '读取中…'}
+                  {t.remote ? 'SSH' : '本机'} · {TASK_STATUSES[statusOf(t)]} ·{' '}
+                  {index[t.id]?.error
+                    ? '目录离线'
+                    : s
+                      ? s.results + ' 个数据文件'
+                      : '读取中…'}
                 </small>
               </button>
             )

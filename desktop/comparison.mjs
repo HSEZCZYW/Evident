@@ -9,6 +9,84 @@ function binomialTail(n, k) {
   return Math.min(1, 2 * Math.exp(sum))
 }
 
+export function ablation(table, metric, baseline, minimize) {
+  const base = table.rows.find((r) => r.method === baseline)
+  if (!base?.cells[metric]) return []
+  return table.rows
+    .filter((r) => r.method !== baseline && r.cells[metric])
+    .map((row) => {
+      const compared = compareSeeds(row.cells[metric].records, base.cells[metric].records, metric, minimize)
+      const delta = row.cells[metric].mean - base.cells[metric].mean
+      return {
+        method: row.method,
+        baseline,
+        metric,
+        mean: row.cells[metric].mean,
+        sd: row.cells[metric].sd,
+        baseMean: base.cells[metric].mean,
+        delta,
+        relative: base.cells[metric].mean ? delta / Math.abs(base.cells[metric].mean) : null,
+        ...compared,
+      }
+    })
+}
+
+export function analysisReport({ table, directions = {}, task, source, ablationRows = [] }) {
+  const lines = [
+    '# ' + (task?.title || table.dataset) + ' 分析报告',
+    '',
+    '- 数据集：' + table.dataset,
+    '- 生成时间：' + new Date().toISOString(),
+    source ? '- 数据来源：' + source : null,
+    task?.id ? '- 任务 ID：' + task.id : null,
+    task?.path ? '- 实验目录：' + (task.remote ? task.remote + ' ' : '') + task.path : null,
+    '',
+    '## 均值与样本标准差',
+    '',
+    '| 方法 | ' + table.metrics.join(' | ') + ' |',
+    '| --- | ' + table.metrics.map(() => '---').join(' | ') + ' |',
+  ].filter((x) => x !== null)
+  for (const row of table.rows) {
+    lines.push(
+      '| ' +
+        row.method +
+        ' | ' +
+        table.metrics
+          .map((m) => {
+            const cell = row.cells[m]
+            if (!cell) return '—'
+            return cell.mean.toFixed(4) + (cell.sd === null ? '' : ' ± ' + cell.sd.toFixed(4))
+          })
+          .join(' | ') +
+        ' |',
+    )
+  }
+  lines.push('', '## 说明', '', '均值为有效种子的算术平均。样本标准差使用 n − 1。单次运行不报告标准差。', '')
+  if (ablationRows.length) {
+    lines.push('## 消融比较', '', '| 方法 | 对照 | 指标 | 均值差 | 配对 | 胜/平/负 | p |', '| --- | --- | --- | --- | --- | --- | --- |')
+    for (const row of ablationRows) {
+      lines.push(
+        '| ' +
+          [
+            row.method,
+            row.baseline,
+            row.metric,
+            row.delta.toFixed(5),
+            row.count,
+            row.wins + '/' + row.ties + '/' + row.losses,
+            row.p === null ? '—' : Number(row.p.toPrecision(5)),
+          ].join(' | ') +
+          ' |',
+      )
+    }
+    lines.push('', '配对比较仅使用共同种子。双侧符号检验未做多重比较校正。', '')
+  }
+  const missing = table.metrics.filter((m) => table.rows.some((r) => !r.cells[m]))
+  if (missing.length) lines.push('缺失指标：' + missing.join('、') + '。', '')
+  lines.push('本报告由 Evident 根据已导入记录生成，不替代对原始日志和实验条件的核对。')
+  return lines.join('\n')
+}
+
 export function compareSeeds(a, b, metric, minimize) {
   const baseline = new Map(b.map((r) => [r.seed, r.metrics[metric]]))
   let wins = 0,

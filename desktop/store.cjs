@@ -170,6 +170,8 @@ class Store {
       case 'claims':
       case 'papers':
       case 'snapshots':
+      case 'watchRoots':
+      case 'flow':
         p[field] = value
         break
       default:

@@ -21,7 +21,7 @@ async function advise({ config, columns, instruction, image }) {
     JSON.stringify(config) +
     '。可选列名 ' +
     JSON.stringify(columns) +
-    '。kind 只能 line bar robust tsne。x 和 group 为列名，group 可空，ys 是数值列名数组。colors 是空格分隔的十六进制颜色字符串，markers 是空格分隔的 Matplotlib 符号，例如 o s ^ D。line 是线宽，size 是字大小，markerSize 是点大小，bold 控制标题轴名字重，tickBold 控制刻度数字字重。参考图只用于提取设计风格。用户要求：' +
+    '。kind 只能 line bar scatter robust tsne。x 和 group 为列名，group 可空，ys 是数值列名数组。colors 是空格分隔的十六进制颜色字符串，markers 是空格分隔的 Matplotlib 符号，例如 o s ^ D。line 是线宽，size 是字大小，markerSize 是点大小，bold 控制标题轴名字重，tickBold 控制刻度数字字重。参考图只用于提取设计风格。用户要求：' +
     instruction
   const content = image
     ? [
@@ -50,13 +50,13 @@ async function advise({ config, columns, instruction, image }) {
       if (Array.isArray(v) && v.length && v.every((s) => columns.includes(s))) next.ys = v
       continue
     }
-    if (k === 'kind' && !['line', 'bar', 'robust', 'tsne'].includes(v)) continue
+    if (k === 'kind' && !['line', 'bar', 'scatter', 'robust', 'tsne'].includes(v)) continue
     if ((k === 'x' || (k === 'group' && v)) && !columns.includes(v)) continue
     if (typeof v === typeof config[k] && ['boolean', 'number', 'string'].includes(typeof v)) next[k] = v
   }
   return next
 }
-async function render({ config, rows, format }, win) {
+async function render({ config, rows, format, dest, raw }, win) {
   const preview = format === 'preview'
   if (!['preview', 'png', 'svg', 'pdf'].includes(format)) throw Error('不支持此格式')
   const worker = app.isPackaged
@@ -83,8 +83,26 @@ async function render({ config, rows, format }, win) {
     child.stdin.end(JSON.stringify({ config, rows, format: preview ? 'png' : format }))
   })
   if (preview) return 'data:image/png;base64,' + bytes.toString('base64')
+  if (raw) return bytes.toString('base64')
+  if (dest) {
+    const target = uniquePath(dest)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, bytes)
+    return target
+  }
   const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'figure.' + format })
   if (filePath) fs.writeFileSync(filePath, bytes)
   return Boolean(filePath)
+}
+function uniquePath(file) {
+  if (!fs.existsSync(file)) return file
+  const parsed = path.parse(file)
+  let i = 2
+  let next = path.join(parsed.dir, parsed.name + '-' + i + parsed.ext)
+  while (fs.existsSync(next)) {
+    i++
+    next = path.join(parsed.dir, parsed.name + '-' + i + parsed.ext)
+  }
+  return next
 }
 module.exports = { advise, render, secret, saveKey, hasKey }

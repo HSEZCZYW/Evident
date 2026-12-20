@@ -42,23 +42,27 @@ import {
   fingerprint,
   exportRuns,
 } from '../desktop/domain.mjs'
-import { compareSeeds, figure } from '../desktop/comparison.mjs'
+import { compareSeeds, figure, ablation, analysisReport } from '../desktop/comparison.mjs'
+import { taskStatus, TASK_STATUSES } from '../desktop/domain.mjs'
 import Papa from 'papaparse'
 
 const colors = ['#77a8fe', '#83c995', '#efa56e', '#e6c363', '#bd98f4', '#56bec4']
 const dot = (i) => <i className="marker" style={{ background: colors[i % colors.length] }} />
 function useTable() {
-  const { runs, dataset } = useApp()
-  const names = unique(runs.map((r) => r.dataset))
+  const { runs, dataset, taskId } = useApp()
+  const scoped = taskId ? runs.filter((r) => r.taskId === taskId) : runs
+  const names = unique(scoped.map((r) => r.dataset))
   const name = names.includes(dataset) ? dataset : names[0]
-  const table = useMemo(() => summarize(runs, name), [runs, name])
-  return { names, table }
+  const table = useMemo(() => summarize(scoped, name), [scoped, name])
+  return { names, table, scoped }
 }
 export function Import({ data }) {
-  const { runs, change, go, toast, select } = useApp()
+  const { runs, change, go, toast, select, p, taskId } = useApp()
   const [batch, set] = useState(data || [])
+  const [bind, setBind] = useState(data?.[0]?.taskId || taskId || '')
+  const tagged = batch.map((x) => ({ ...x, taskId: x.taskId || bind }))
   const keys = new Set(runs.map(key))
-  const overlaps = batch.filter((x) => keys.has(key(x))).length
+  const overlaps = tagged.filter((x) => keys.has(key(x))).length
   const sample =
     'dataset,method,seed,ACC,NMI,param.lr\nCora,Method A,1,0.715,0.528,0.01\nCora,Method A,2,0.721,0.535,0.01'
   return (
@@ -94,8 +98,15 @@ export function Import({ data }) {
             <h3>
               {batch.length} 条记录 · {unique(batch.map((r) => r.dataset)).length} 个数据集
             </h3>
+            <Field label="关联实验任务">
+              <Select
+                value={bind}
+                items={[['', '不关联任务'], ...(p.tasks || []).map((t) => [t.id, t.title])]}
+                onChange={(e) => setBind(e.target.value)}
+              />
+            </Field>
             <p>
-              相同数据集、方法和种子的最新记录参与统计。此次将更新 {overlaps}{' '}
+              统计按任务、数据集、方法和种子区分。相同组合的最新记录参与统计。此次将更新 {overlaps}{' '}
               条，历史记录保留在实验中心。
             </p>
             <div className="scroll">
@@ -127,8 +138,8 @@ export function Import({ data }) {
         label="确认导入"
         disabled={!batch.length}
         onClick={async () => {
-          await change('append', batch)
-          select(batch[0].dataset)
+          await change('append', tagged)
+          select(tagged[0].dataset)
           go('results')
           toast('已导入 ' + batch.length + ' 条实验记录')
         }}
@@ -194,8 +205,8 @@ function Comparison({ rows, metric, minimize }) {
   )
 }
 export function Results() {
-  const { p, runs, open, select, change, go, toast, plot } = useApp()
-  const { names, table } = useTable()
+  const { p, runs, open, select, change, go, toast, plot, task, taskId, focusTask } = useApp()
+  const { names, table, scoped } = useTable()
   const { metrics, rows, dataset } = table
   const [chosen, pick] = useState('')
   const [precision, setDigits] = useState(3)
@@ -237,12 +248,13 @@ export function Results() {
           <Button
             icon={ChartColumn}
             onClick={() => {
-              const data = runs
+              const data = scoped
                 .filter((r) => r.dataset === dataset)
                 .map((r) => ({ seed: r.seed, method: r.method, ...r.metrics }))
               plot({
                 name: dataset + '.csv',
                 text: Papa.unparse(data, { columns: ['seed', 'method', ...metrics] }),
+                taskId,
               })
             }}
           >
@@ -255,6 +267,17 @@ export function Results() {
           </Button>
         )}
       </Head>
+      {task && (
+        <div className="box between wrap" style={{ marginBottom: 16 }}>
+          <span>
+            当前实验 · {task.title} · {TASK_STATUSES[taskStatus(task, null, [])]}
+          </span>
+          <div className="row">
+            <Button onClick={() => go('tasks')}>返回任务</Button>
+            <Button onClick={() => focusTask('')}>查看全部记录</Button>
+          </div>
+        </div>
+      )}
       {!rows.length ? (
         <div className="box">
           <Empty
@@ -311,7 +334,7 @@ export function Results() {
                   onClick={() =>
                     invoke('export', {
                       name: dataset + '.csv',
-                      text: exportRuns(runs.filter((x) => x.dataset === dataset)),
+                      text: exportRuns(scoped.filter((x) => x.dataset === dataset)),
                     })
                   }
                 >
@@ -427,9 +450,87 @@ export function Results() {
             </small>
           </section>
           <Comparison rows={rows} metric={metric} minimize={dir(metric)} />
+          <Ablation rows={rows} table={table} metric={metric} minimize={dir(metric)} />
+          <section className="box stack">
+            <div className="between wrap">
+              <h2>分析报告</h2>
+              <Button
+                tone="primary"
+                onClick={async () => {
+                  const text = analysisReport({
+                    table,
+                    directions: p.directions,
+                    task,
+                    source: scoped
+                      .filter((r) => r.dataset === dataset)
+                      .map((r) => r.source)
+                      .filter(Boolean)[0],
+                    ablationRows: ablation(table, metric, rows[0]?.method, dir(metric)),
+                  })
+                  if (task) {
+                    const file = await invoke('flow', {
+                      id: p.id,
+                      op: 'saveReport',
+                      taskId: task.id,
+                      text,
+                    })
+                    toast('报告已写入 ' + file)
+                  } else {
+                    await invoke('export', { name: dataset + '-report.md', text })
+                  }
+                }}
+              >
+                生成 Markdown 报告
+              </Button>
+            </div>
+            <small>报告包含均值、标准差和消融对照。若已关联实验，会写入该任务的 analysis 目录且不覆盖旧文件。</small>
+          </section>
         </div>
       )}
     </>
+  )
+}
+
+function Ablation({ table, metric, minimize, rows }) {
+  const names = rows.filter((r) => r.cells[metric]).map((r) => r.method)
+  const [baseline, set] = useState(names[0])
+  if (names.length < 2) return null
+  const base = names.includes(baseline) ? baseline : names[0]
+  const items = ablation(table, metric, base, minimize)
+  return (
+    <section className="box stack">
+      <div className="between wrap">
+        <h2>消融实验 · {metric}</h2>
+        <Select items={names} value={base} onChange={(e) => set(e.target.value)} />
+      </div>
+      <div className="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>方法</th>
+              <th>均值差</th>
+              <th>配对</th>
+              <th>胜/平/负</th>
+              <th>p</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((row) => (
+              <tr key={row.method}>
+                <td>{row.method}</td>
+                <td>{row.delta.toFixed(5)}</td>
+                <td>{row.count}</td>
+                <td>
+                  {row.wins}/{row.ties}/{row.losses}
+                </td>
+                <td>{row.p === null ? '—' : Number(row.p.toPrecision(5))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <small>相对基线 {base}。正差值表示该方法均值更高，请结合指标方向解读。</small>
+    </section>
   )
 }
 export function Trace({ data }) {
@@ -514,7 +615,7 @@ export function RunInfo({ data: r }) {
 
 export function Assistant() {
   const { table, names } = useTable()
-  const { p, select, go, change } = useApp()
+  const { p, select, go, change, task, toast } = useApp()
   const [key, setKey] = useState('')
   const [question, setQ] = useState('总结主要发现、局限性和建议补充的实验。')
   const [answer, setAnswer] = useState('')
@@ -600,6 +701,21 @@ export function Assistant() {
               >
                 加入论文注释
               </Button>
+              {task && (
+                <Button
+                  onClick={async () => {
+                    const file = await invoke('flow', {
+                      id: p.id,
+                      op: 'saveReport',
+                      taskId: task.id,
+                      text: '# DeepSeek 分析\n\n' + text,
+                    })
+                    toast('已写入 ' + file)
+                  }}
+                >
+                  保存到实验分析
+                </Button>
+              )}
             </div>
           </>
         )}

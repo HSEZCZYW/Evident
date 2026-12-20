@@ -6,6 +6,7 @@ import { Button, Field, Select, Head, Empty, useApp, invoke } from './ui'
 const types = [
   ['line', '折线图'],
   ['bar', '分组柱状图'],
+  ['scatter', '散点图'],
   ['robust', '鲁棒性曲线'],
   ['tsne', 't-SNE 降维'],
 ]
@@ -37,6 +38,7 @@ const presets = {
   line: base,
   bar: { ...base, colors: '#A8D8B9 #85B8CB #F3D291 #E76F51', hatch: true, width: 9 },
   robust: { ...base, colors: '#E76F51 #85B8CB #A8D8B9 #F3D291', band: true },
+  scatter: { ...base, band: true },
   tsne: { ...base, width: 7, height: 7, markerSize: 6, markers: 'o', grid: false },
 }
 async function shrink(file) {
@@ -50,7 +52,7 @@ async function shrink(file) {
   return canvas.toDataURL('image/png')
 }
 export function Plot({ incoming }) {
-  const { p, change, toast } = useApp()
+  const { p, change, toast, task, go } = useApp()
   const [cfg, set] = useState(base)
   const [data, load] = useState({ columns: [], rows: [], name: '' })
   const [preview, show] = useState('')
@@ -105,6 +107,7 @@ export function Plot({ incoming }) {
     if (incoming)
       try {
         parse(incoming.text, incoming.name)
+        if (incoming.config) edit({ ...incoming.config })
       } catch (e) {
         fail(e.message)
       }
@@ -202,6 +205,32 @@ export function Plot({ incoming }) {
         >
           绘制图形
         </Button>
+        {task && (
+          <Button
+            disabled={!!busy || !preview}
+            onClick={async () => {
+              const pdf = await invoke('plot', {
+                rows,
+                config: cfg,
+                format: 'pdf',
+                raw: true,
+              })
+              const saved = await invoke('flow', {
+                id: p.id,
+                op: 'archivePlot',
+                taskId: task.id,
+                config: cfg,
+                name: (name || 'figure').replace(/\.[^.]+$/, ''),
+                png: preview,
+                pdf,
+              })
+              toast('已归档到实验 figures：' + (saved.png || saved.config))
+            }}
+          >
+            归档到当前实验
+          </Button>
+        )}
+        {task && <Button onClick={() => go('tasks')}>返回 {task.title}</Button>}
       </Head>
       <div className="plotstudio">
         <div className="stack">

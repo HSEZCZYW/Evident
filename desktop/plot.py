@@ -88,7 +88,7 @@ def draw(spec):
             df[x] = numeric
             df = df.sort_values(x)
         ticks = df[x].unique()
-        categorical = kind == "bar" or not numeric.notna().all()
+        categorical = kind in ("bar",) or not numeric.notna().all()
         positions = np.arange(len(ticks)) if categorical else ticks.astype(float)
         if categorical:
             if len(ticks) > 150:
@@ -122,6 +122,27 @@ def draw(spec):
                         yerr=sd if cfg["band"] else None,
                         capsize=4,
                     )
+                elif kind == "scatter":
+                    ax.scatter(
+                        positions,
+                        y,
+                        label=name,
+                        color=c,
+                        marker=markers[i % len(markers)],
+                        s=size**2,
+                        edgecolors="black",
+                        linewidths=1.05,
+                    )
+                    if cfg["band"]:
+                        ax.errorbar(
+                            positions,
+                            y,
+                            yerr=sd,
+                            fmt="none",
+                            ecolor=c,
+                            elinewidth=1.2,
+                            capsize=4,
+                        )
                 else:
                     ax.plot(
                         positions,
@@ -136,6 +157,16 @@ def draw(spec):
                     )
                     if kind == "robust" or cfg["band"]:
                         ax.fill_between(positions, y - sd, y + sd, color=c, alpha=0.16)
+                    if cfg["band"] and kind == "line":
+                        ax.errorbar(
+                            positions,
+                            y,
+                            yerr=sd,
+                            fmt="none",
+                            ecolor=c,
+                            elinewidth=1.1,
+                            capsize=3,
+                        )
         if cfg["grid"]:
             ax.set_axisbelow(True)
             ax.grid(

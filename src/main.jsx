@@ -418,6 +418,7 @@ function App() {
   const [dataset, select] = useState('')
   const [target, setTarget] = useState()
   const [incoming, setIncoming] = useState()
+  const [taskId, setTaskId] = useState('')
   const timer = useRef()
   const selected = useRef()
   const close = () => {
@@ -450,13 +451,14 @@ function App() {
       select('')
       setTarget()
       setIncoming()
+      setTaskId('')
     }
     selected.current = result.project.id
     setState(result)
     return result
   }
   useEffect(() => {
-    call('state')
+    call('state').then((s) => s?.project?.id && invoke('flow', { id: s.project.id, op: 'watch' }))
     const unsubscribe = window.evident.subscribe(async (id) => {
       if (id !== selected.current) return
       const next = await invoke('refresh', { id })
@@ -485,9 +487,11 @@ function App() {
   if (!state) return <div className="loading">{notice || '正在打开研究空间…'}</div>
   const { project: p, jobs } = state
   const runs = activeRuns(p.runs)
+  const task = (p.tasks || []).find((t) => t.id === taskId)
   const change = (field, value) => call('change', { id: p.id, field, value })
   const choose = async (id) => {
     await call('state', { id })
+    invoke('flow', { id, op: 'watch' })
     go('home')
   }
   const restore = async () => {
@@ -507,6 +511,7 @@ function App() {
         open,
         close,
         runs,
+        task,
         dataset,
         select,
         toast,
@@ -516,9 +521,20 @@ function App() {
           setTarget({ ...task })
           go('files')
         },
+        taskId,
+        focusTask: (id) => setTaskId(id || ''),
+        openTask: (id, page = 'tasks') => {
+          setTaskId(id || '')
+          go(page)
+        },
         plot: (data) => {
-          setIncoming(data)
+          setIncoming({ ...data, taskId: data.taskId || taskId })
+          if (data.taskId) setTaskId(data.taskId)
           go('plot')
+        },
+        analyze: (id) => {
+          setTaskId(id || '')
+          go('results')
         },
       }}
     >

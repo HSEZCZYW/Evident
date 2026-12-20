@@ -15,7 +15,7 @@ class Queue {
     this.store.get(id)
     if (!items.length || items.length > 100) throw Error('每批支持 1 到 100 个任务')
     const batch = items.map((item) => {
-      const { script, method, dataset, seed, params, builtin } = item
+      const { script, method, dataset, seed, params, builtin, taskId } = item
       if (!method?.trim() || !dataset?.trim() || !/^\d{1,9}$/.test(seed))
         throw Error('请填写方法、数据集和非负整数种子')
       const version = builtin ? null : sha(readFileSync(script))
@@ -28,6 +28,7 @@ class Queue {
         params,
         builtin,
         version,
+        taskId: taskId || '',
         status: 'pending',
         log: '',
       })
@@ -126,10 +127,12 @@ class Queue {
           source: script,
           environment: process.platform + ' ' + process.arch,
           raw: stdout.trim().split(/\r?\n/).at(-1),
+          taskId: job.taskId || '',
         })
       }
       if (job.status === 'cancelled') return
       result.jobId = job.id
+      if (job.taskId) result.taskId = job.taskId
       this.store.transaction(() => {
         this.store.change(project, { field: 'append', value: [result] })
         job.status = 'done'

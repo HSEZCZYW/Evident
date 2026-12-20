@@ -1,7 +1,27 @@
 import Papa from 'papaparse'
 
 export const unique = (values) => [...new Set(values)]
-export const key = (run) => JSON.stringify([run.dataset, run.method, String(run.seed)])
+export const key = (run) =>
+  JSON.stringify([run.taskId || '', run.dataset, run.method, String(run.seed)])
+export const TASK_STATUSES = {
+  pending: '待运行',
+  running: '运行中',
+  done: '已完成',
+  failed: '失败',
+}
+export function taskStatus(task, summary, jobs = []) {
+  if (task?.status && TASK_STATUSES[task.status] && task.statusLocked) return task.status
+  const related = jobs.filter((j) => j.taskId && j.taskId === task?.id)
+  if (related.some((j) => j.status === 'running' || j.status === 'pending')) return 'running'
+  if (related.some((j) => j.status === 'failed')) return 'failed'
+  const label = String(summary?.status || task?.remoteStatus || '').trim()
+  if (/^(fail|failed|error|失败|出错)$/i.test(label)) return 'failed'
+  if (/^(running|run|执行中|运行中)$/i.test(label)) return 'running'
+  if (task?.done === true) return 'done'
+  if (task?.done === false) return related.length ? 'pending' : 'pending'
+  if (summary?.finished || /^(done|completed|已完成|完成)$/i.test(label)) return 'done'
+  return 'pending'
+}
 export const lower = (metric) => /loss|error|rmse|mae|time|latency|mse|耗时|误差/i.test(metric)
 export function checkMetrics(metrics) {
   if (

@@ -51,7 +51,7 @@ export function FileView({ data }) {
           <>
             <div className="row wrap">
               {tabular && (
-                <Button icon={ChartColumn} tone="primary" onClick={() => plot({ name, text })}>
+                <Button icon={ChartColumn} tone="primary" onClick={() => plot({ name, text, taskId })}>
                   送到绘图平台
                 </Button>
               )}

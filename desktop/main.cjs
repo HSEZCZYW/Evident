@@ -10,6 +10,7 @@ const { workspace, access, sessions, stop } = require('./workspace.cjs')
 const { runner, disposeRunners } = require('./runner.cjs')
 const { desk } = require('./desk.cjs')
 const { sync } = require('./sync.cjs')
+const { flow, watchProject, disposeFlow } = require('./flow.cjs')
 const zotero = require('./zotero.cjs')
 const studio = require('./studio.cjs')
 const approvedScripts = new Set()
@@ -68,6 +69,8 @@ async function handle(action, data) {
         sessions,
         workspace,
       })
+    case 'flow':
+      return flow(data, { store, win })
     case 'idePdf': {
       const { call, paths } = access(data.remote, id)
       const file = data.file
@@ -134,6 +137,7 @@ async function handle(action, data) {
       return state(store.create(data.name, data.example).id)
     case 'change':
       store.change(id, data)
+      if (['tasks', 'watchRoots'].includes(data.field)) watchProject(store, id, win)
       return state(id)
     case 'import': {
       const file = await openFile(['csv', 'tsv', 'json', 'jsonl'], '实验数据')
@@ -327,6 +331,7 @@ function launch() {
   win.loadFile(path.join(__dirname, '../dist/index.html'))
   win.once('closed', () => {
     disposeRunners()
+    disposeFlow()
     for (const id of sessions.keys()) stop(id)
   })
 }

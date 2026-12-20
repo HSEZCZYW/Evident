@@ -158,6 +158,11 @@ async function inspect(root, remote, id) {
     done,
     total: checks.length,
     results: items.filter((f) => /\.(csv|tsv|jsonl?|xlsx)$/i.test(f.name)).length,
+    scripts: items.filter((f) => /\.py$/i.test(f.name)).map((f) => f.path),
+    logs: items.filter((f) => /\.(log|txt|out|err)$/i.test(f.name)).length,
+    figures: items.filter((f) => /\.(png|pdf|svg)$/i.test(f.name)).length,
+    reports: items.filter((f) => /\.md$/i.test(f.name) && !/^(task|plan|任务说明|readme)\.md$/i.test(f.name))
+      .length,
   }
 }
 async function workspace(data, { store, dialog, win, shell }) {
@@ -213,12 +218,14 @@ async function workspace(data, { store, dialog, win, shell }) {
         try {
           const { entries } = await list(dir.path)
           const task = entries.find((x) => /^(task|任务|任务说明|plan)\.md$/i.test(x.name))
+          const script = entries.find((x) => /\.py$/i.test(x.name) && !x.dir)
           const artifacts = entries.filter(
             (x) =>
               /\.(csv|tsv|jsonl|xlsx)$/i.test(x.name) ||
-              (x.dir && /^(results?|analysis|outputs?|实验结果)$/i.test(x.name)),
+              (x.dir && /^(results?|analysis|outputs?|figures?|logs?|实验结果)$/i.test(x.name)),
           )
-          if (task || artifacts.length) found.push({ ...dir, reason: task?.name || artifacts[0].name })
+          if (task || artifacts.length || script)
+            found.push({ ...dir, reason: task?.name || artifacts[0]?.name || script.name })
         } catch {
           skipped++
         }
@@ -251,12 +258,18 @@ async function workspace(data, { store, dialog, win, shell }) {
         throw Error('该格式请使用传输箭头下载后查看')
       return read(file)
     }
-    case 'results':
-      return parseRuns(await read(file), paths.basename(file)).map((r) => ({
+    case 'results': {
+      const text = await read(file)
+      const sourceHash = createHash('sha256').update(text).digest('hex')
+      return parseRuns(text, paths.basename(file)).map((r) => ({
         ...r,
         source: (remote || '') + file,
+        sourcePath: file,
+        sourceHash,
+        importedAt: new Date().toISOString(),
         taskId: data.taskId,
       }))
+    }
     case 'create': {
       const name = data.title.trim()
       if (!validName(name) || /[<>:"|?*]/.test(name)) throw Error('请输入有效的任务目录名')

@@ -203,7 +203,7 @@ function combinations(text) {
   return grid
 }
 export function Launch({ data }) {
-  const { p, go, methods, datasets, toast } = useApp()
+  const { p, go, methods, datasets, toast, taskId } = useApp()
   const builtin = data?.builtin
   const [script, setScript] = useState(data?.script || '')
   const [method, setMethod] = useState(data?.method || '')
@@ -233,6 +233,7 @@ export function Launch({ data }) {
           builtin,
           seed,
           params: settings,
+          taskId: data?.taskId || taskId || '',
         })),
       )
       if (await invoke('enqueue', { id: p.id, items })) {
