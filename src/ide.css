@@ -1,0 +1,77 @@
+.ide-frame {
+  height: 100%;
+  min-width: 0;
+  background: #1e2025;
+  color: #d7dce5;
+  font:
+    13px 'Inter Variable',
+    'Microsoft YaHei UI',
+    sans-serif;
+  color-scheme: dark;
+  --ink: #e6edf7;
+  --dim: #a0a8b7;
+  --rule: #353942;
+}
+.ide-frame [hidden] {
+  display: none !important;
+}
+.ide-focus {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+}
+.ide-section {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.ide-icon {
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  width: 28px;
+  height: 28px;
+  color: #acb7c7;
+  flex-shrink: 0;
+}
+.ide-icon:hover,
+.ide-icon[aria-pressed='true'] {
+  background: #35435a;
+  color: #9dc2ff;
+}
+.ide-resize {
+  background: #2e323b;
+  cursor: row-resize;
+  touch-action: none;
+}
+.ide-resize:hover,
+.ide-resize:active {
+  background: #669af4;
+}
+.ide-frame .xterm textarea,
+.ide-frame .monaco-editor textarea {
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.ide-frame .monaco-editor input {
+  box-shadow: none;
+}
+.coding + .toast {
+  z-index: 10000;
+}
+.ide-section {
+  container-type: inline-size;
+}
+@container (max-width: 1150px) {
+  .desk-toolbar .desk-tool:not(:last-child) span {
+    display: none;
+  }
+  .desk-toolbar .desk-tool {
+    padding-inline: 5px;
+  }
+}
+.ide-frame .desk-toolbar .desk-tool:hover {
+  background: #3c4657;
+  color: white;
+}

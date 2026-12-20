@@ -1,0 +1,243 @@
+.sectiontabs {
+  margin-bottom: 20px;
+}
+.notebook,
+.plotstudio {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.plotstudio {
+  grid-template-columns: minmax(0, 1fr) 320px;
+}
+.plotstudio fieldset {
+  margin: 0;
+  max-height: calc(100vh - 206px);
+  overflow: auto;
+  position: sticky;
+  top: 0;
+}
+.plotstudio .cols {
+  gap: 10px;
+}
+.plotstudio fieldset > * {
+  flex-shrink: 0;
+}
+.pane > .between {
+  min-height: 32px;
+}
+.legacy-terminal .xterm-viewport {
+  background: var(--well) !important;
+}
+.legacy-terminal .xterm {
+  background: var(--well);
+}
+.legacy-terminal .xterm-screen {
+  isolation: isolate;
+}
+.legacy-terminal .xterm .xterm-helpers {
+  z-index: 5;
+}
+.preview {
+  width: 100%;
+  max-height: 55vh;
+  object-fit: contain;
+}
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 140px;
+  overflow: auto;
+}
+.choices label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  padding: 6px;
+  background: var(--chrome);
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.choices input {
+  width: 14px;
+  accent-color: var(--accent);
+}
+.noteitem {
+  display: grid;
+  gap: 6px;
+  text-align: left;
+  padding: 13px 10px;
+  width: 100%;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.noteitem:hover {
+  background: var(--hover);
+}
+.noteitem.selected {
+  background: var(--soft);
+  color: var(--accent);
+}
+.taskdetail h2,
+.taskdetail button,
+.taskdetail b {
+  overflow-wrap: anywhere;
+}
+.markdown {
+  overflow: auto;
+  line-height: 1.8;
+  word-break: break-word;
+  font-size: 14px;
+  max-height: 64vh;
+}
+.markdown p {
+  color: var(--ink);
+  font-size: 14px;
+}
+.markdown h1 {
+  font-size: 22px;
+}
+.markdown :is(h1, h2, h3, p) {
+  margin: 9px 0;
+}
+.markdown pre {
+  white-space: pre-wrap;
+  background: var(--chrome);
+  border-radius: 8px;
+  padding: 12px;
+}
+.markdown input {
+  width: auto;
+}
+.markdown blockquote {
+  margin-left: 0;
+  border-left: 3px solid var(--blue);
+  padding-left: 16px;
+}
+.pane {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pane > .between:first-child {
+  margin: 0;
+}
+.pane input {
+  padding: 7px;
+}
+.filelist {
+  height: clamp(130px, 23vh, 380px);
+  overflow: auto;
+}
+.fileline,
+.fileline > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fileline:hover {
+  background: var(--soft);
+}
+.fileline > button:first-child {
+  flex: 1;
+  text-align: left;
+  line-height: 32px;
+  font-size: 13px;
+}
+.fileline > button:first-child span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.fileline .lucide-folder {
+  color: var(--amber);
+}
+.explorers {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.legacy-terminal {
+  margin-top: 15px;
+  background: var(--well);
+  color: var(--primary);
+  border-radius: 10px;
+  padding: 12px 16px;
+  min-width: 0;
+}
+.legacy-terminal .between {
+  border-bottom: 1px solid #ffffff22;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+}
+.legacy-terminal button {
+  color: var(--dim);
+  font-size: 13px;
+}
+.legacy-terminal .tty {
+  height: clamp(200px, 29vh, 600px);
+  resize: vertical;
+  overflow: hidden;
+  min-height: 120px;
+}
+.legacy-terminal textarea {
+  padding: 0;
+  box-shadow: none;
+}
+.legacy-terminal .xterm {
+  height: 100%;
+}
+.printarea {
+  padding: 15px;
+  background: var(--chrome);
+  border-radius: 10px;
+  text-align: center;
+}
+.paperTable {
+  background: white;
+  padding: 24px;
+  color: #151515;
+  display: inline-block;
+}
+.paperTable table {
+  font-size: var(--font);
+  font-family: 'Times New Roman', 'SimSun', serif;
+  border-top: 2px solid black;
+  border-bottom: 2px solid black;
+}
+.paperTable td {
+  border: none;
+  padding: 0.43em var(--pad);
+}
+.paperTable .mid {
+  border-bottom: 1px solid black;
+}
+.paperTable .katex {
+  font-size: 1em;
+}
+.paperTable td > span {
+  white-space: nowrap;
+}
+@container workspace (max-width: 1080px) {
+  .explorers {
+    gap: 10px;
+  }
+  .explorers .row {
+    gap: 3px;
+  }
+  .plotstudio {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+  .notebook {
+    grid-template-columns: 205px minmax(0, 1fr);
+  }
+  .notebook .tabs button {
+    padding-inline: 9px;
+  }
+  .plotstudio .btn {
+    padding: 0 9px;
+  }
+}

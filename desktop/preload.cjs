@@ -1,0 +1,14 @@
+const { contextBridge, ipcRenderer } = require('electron')
+contextBridge.exposeInMainWorld('evident', {
+  terminal: (fn) => {
+    const listener = (_, event) => fn(event)
+    ipcRenderer.on('terminal', listener)
+    return () => ipcRenderer.removeListener('terminal', listener)
+  },
+  request: (action, data = {}) => ipcRenderer.invoke('request', action, data),
+  subscribe: (fn) => {
+    const listener = (_, id) => fn(id)
+    ipcRenderer.on('update', listener)
+    return () => ipcRenderer.removeListener('update', listener)
+  },
+})

@@ -1,0 +1,536 @@
+/* Shared window and tool-window rail. */
+.shell {
+  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-rows: 44px minmax(0, 1fr);
+  background: var(--chrome);
+  font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+}
+.shell .body {
+  display: contents;
+}
+.shell .top {
+  grid-area: 1/1/2/3;
+  background: var(--chrome);
+  padding: 0;
+  gap: 0;
+  border: none;
+}
+.shell.coding .top > :not(.controls):not(#ide-header) {
+  display: none;
+}
+.shell.coding #ide-header {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+.shell .top .controls {
+  height: 100%;
+  padding: 0;
+}
+.shell .top .controls button {
+  height: 100%;
+  width: 40px;
+  border-radius: 0;
+}
+.shell .top .controls button:last-child:hover {
+  background: #c42b1c;
+}
+.shell main {
+  grid-area: 2/2/3/3;
+  min-height: 0;
+  overflow: hidden;
+}
+.shell > aside {
+  grid-area: 2/1/3/2;
+  border: none;
+  background: var(--chrome);
+  padding: 0 4px 24px;
+  align-items: center;
+  gap: 4px;
+  scrollbar-width: thin;
+}
+.shell > aside .nav span {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: transparent;
+  white-space: nowrap;
+  font-size: 1px;
+}
+.shell > aside .nav {
+  width: 34px;
+  height: 34px;
+  min-height: 34px;
+  flex: none;
+  justify-content: center;
+  color: #bcbec4;
+  border-radius: 7px;
+  padding: 0;
+  margin: 0;
+}
+.shell > aside .nav:hover {
+  background: #414349;
+  color: #fff;
+}
+.shell > aside .nav.active {
+  color: white;
+  background: #3574f0;
+  box-shadow: none;
+}
+.shell.coding.ide-zen {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+.shell.coding.ide-zen > aside {
+  visibility: hidden;
+}
+.ide-legacy {
+  background: var(--well);
+  overflow: auto;
+  height: 100%;
+}
+.ide-container {
+  height: 100%;
+  min-height: 0;
+  padding-right: 6px;
+}
+.ide-frame {
+  background: var(--chrome);
+  color: var(--primary);
+  grid-template-columns: minmax(0, 1fr);
+}
+.ide-bar {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  padding: 0 7px 0 0;
+  background: transparent;
+  min-width: 0;
+  border: 0;
+  height: 44px;
+}
+.ide-bar[hidden] {
+  display: none;
+}
+.ide-bar > button,
+.ide-bar .evsync-bar button {
+  height: 30px;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 7px;
+  flex: none;
+  white-space: nowrap;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: 13px;
+}
+.ide-bar > button:hover:not(:disabled),
+.ide-bar .evsync-bar button:hover {
+  background: #414349;
+}
+.ide-bar .ide-brand {
+  width: 42px;
+  justify-content: center;
+}
+.ide-brand .logo {
+  scale: 0.74;
+}
+.ide-bar .ide-project {
+  font-weight: 600;
+  min-width: 72px;
+  max-width: 16vw;
+}
+.ide-bar .ide-config {
+  max-width: 15vw;
+}
+.ide-config span,
+.ide-project span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ide-bar .ide-icon {
+  justify-content: center;
+  width: 31px;
+}
+.ide-bar .ide-icon[aria-pressed='true'] {
+  background: #38445c;
+  color: #b9d4ff;
+}
+.ide-bar .ide-play svg {
+  color: #6ac478;
+  stroke-width: 2.2;
+}
+.ide-bar .evsync-overlay,
+.ide-bar .evsync-bar {
+  -webkit-app-region: no-drag;
+}
+.ide-bar .evsync-status {
+  min-width: 0;
+  max-width: 112px;
+  flex: 1 1 auto !important;
+  display: block !important;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.ide-spacer {
+  flex: 1;
+  min-width: 10px;
+}
+@media (max-width: 1200px) {
+  .ide-bar .evsync-status {
+    display: none !important;
+  }
+  .ide-bar .ide-project,
+  .ide-bar .ide-config {
+    max-width: 12vw;
+  }
+}
+.ide-section {
+  container-type: normal;
+}
+.ide-editor {
+  grid-row: 1;
+}
+.ide-resize {
+  grid-row: 2;
+}
+.ide-frame .desk-root-path b {
+  color: #dfe1e5;
+  font-size: 13px;
+}
+.ide-frame .desk-tree-root .desk-root-path {
+  direction: ltr;
+  text-align: left;
+}
+.ide-frame .desk-tree-check:focus {
+  display: block;
+}
+.ide-frame .ide-resize {
+  grid-row: 2;
+  background: transparent;
+}
+.ide-frame .ide-resize:is(:hover, :active) {
+  background: #3574f0;
+}
+.ide-terminal {
+  position: relative;
+  grid-row: 3;
+  border-radius: 8px;
+}
+.ide-console-actions {
+  display: flex;
+  position: absolute;
+  right: 5px;
+  top: 3px;
+  z-index: 6;
+}
+.ide-console-actions .ide-icon {
+  width: 25px;
+  height: 26px;
+}
+.ide-console-actions svg {
+  width: 14px;
+}
+.ide-bottom {
+  grid-row: 4;
+  min-width: 0;
+}
+.ide-bottom .desk-statusbar {
+  color: var(--secondary);
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  height: 25px;
+  padding-inline: 4px 8px;
+}
+.ide-bottom .desk-status-path {
+  max-width: 60vw;
+  color: #bcbec4;
+}
+.ide-bottom .desk-status-host {
+  color: #a4b6ce;
+}
+.ide-frame .desk-root {
+  gap: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-family: inherit;
+  font-size: 13px;
+}
+.ide-frame .desk-resizer {
+  width: 6px;
+  flex-basis: 6px;
+  background: transparent;
+  border: none;
+}
+.ide-frame .desk-resizer:hover {
+  background: #3574f0;
+}
+.ide-frame :is(.desk-side, .desk-main, .evr-root) {
+  border-radius: 8px;
+  border: 0;
+  overflow: hidden;
+  background: var(--well);
+}
+.ide-frame
+  :is(
+    .desk-tree-tabs,
+    .desk-tree-head,
+    .desk-tree-panel,
+    .desk-tabs,
+    .desk-tab,
+    .desk-welcome,
+    .desk-editors,
+    .desk-pane,
+    .desk-pane-body,
+    .desk-tree-foot,
+    .evr-pane,
+    .evr-panebody,
+    .evr-bar,
+    .evr-panehead,
+    .evr-tab
+  ) {
+  background: var(--well);
+  border-color: var(--edge);
+  color: var(--primary);
+}
+.ide-frame .desk-tree-tabs {
+  height: 37px;
+  padding: 4px 7px;
+  align-items: center;
+  gap: 6px;
+}
+.ide-frame .desk-tree-tabs button {
+  font-size: 12px;
+  height: 26px;
+  border: 0;
+  background: none;
+}
+.ide-frame .desk-tree-tabs .desk-on {
+  background: #343b49;
+  color: #d4e4ff;
+}
+.ide-frame .desk-tree-head {
+  padding: 0 10px;
+  height: 32px;
+  border: none;
+}
+.ide-frame .desk-tree-title {
+  font-size: 13px;
+  color: #dfe1e5;
+}
+.ide-frame .desk-tree-root {
+  background: #34363b;
+  border: none;
+  border-radius: 5px;
+  padding: 5px 8px;
+  margin: 0 7px;
+  font-size: 12px;
+}
+.ide-frame .desk-drop-hint {
+  display: none;
+}
+.ide-frame .desk-tree-row {
+  height: 25px;
+  min-height: 25px;
+  border-radius: 4px;
+  margin-inline: 5px;
+  width: calc(100% - 10px);
+}
+.ide-frame .desk-tree-row.desk-selected {
+  background: #2e436e;
+  border-color: transparent;
+  color: #f1f5ff;
+}
+.ide-frame .desk-tree-check {
+  display: none;
+}
+.ide-frame .desk-tree-name,
+.ide-frame .desk-tab-name {
+  font-size: 13px;
+}
+.ide-frame .desk-tab .desk-tab-source {
+  display: inline-flex;
+  width: auto;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: #9faec1;
+}
+.ide-frame .desk-tab-source[data-source='remote'] {
+  color: #83caa0;
+}
+.ide-frame .desk-tab-ico:first-child {
+  color: #84aee2;
+}
+.ide-frame .desk-tree-host {
+  background: #273b35;
+  color: #96d6b3;
+  line-height: 18px;
+}
+.ide-frame .desk-tree-root {
+  height: 26px;
+}
+.ide-frame .desk-tree-foot {
+  display: none;
+}
+.ide-frame .desk-tab .desk-tab-btn {
+  width: 16px;
+}
+.ide-frame .desk-tab {
+  max-width: 240px;
+}
+.ide-frame .desk-tab:not(:hover):not(.desk-tab-pinned) .desk-tab-btn:not(:last-child) {
+  display: none;
+}
+.ide-frame .desk-tree-check {
+  display: block;
+  opacity: 0;
+  position: absolute;
+  right: 4px;
+  z-index: 1;
+}
+.ide-frame .desk-tree-row {
+  position: relative;
+}
+.ide-frame .desk-tree-row:hover .desk-tree-check,
+.ide-frame .desk-tree-check:focus {
+  opacity: 1;
+}
+.ide-frame .desk-tree-row.desk-selected:not(:hover) .desk-tree-check {
+  opacity: 0;
+}
+.ide-frame .desk-tree-check:checked {
+  accent-color: #3574f0;
+}
+.ide-frame .desk-tab {
+  height: 36px;
+  border-right: 0;
+  gap: 7px;
+  padding: 0 10px;
+  color: #bcbec4;
+}
+.ide-frame .desk-tabs {
+  min-height: 37px;
+}
+.ide-frame .desk-tab.desk-tab-on,
+.ide-frame .evr-tab.on {
+  background: #2b2d30;
+  box-shadow: inset 0 -2px var(--blue);
+  color: #fff;
+}
+.ide-frame .desk-tab:not(:hover) .desk-tab-btn:not(:last-child) {
+  opacity: 0.45;
+}
+.ide-frame .desk-tab:hover,
+.ide-frame .evr-tab:hover {
+  background: #35373b;
+}
+.ide-frame .desk-toolbar {
+  flex-wrap: nowrap;
+  overflow: auto;
+  scrollbar-width: thin;
+  background: #25262a;
+  border-color: var(--edge);
+}
+.ide-frame:not(.ide-more) .desk-toolbar,
+.ide-frame .desk-tabs:has(.desk-tabs-empty),
+.ide-frame .desk-pane-subhead:not(:has(button, .desk-badge-warn)) {
+  display: none;
+}
+.ide-frame .desk-welcome {
+  gap: 8px;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 8px;
+}
+.ide-frame .desk-welcome-logo,
+.ide-frame .desk-welcome-hint,
+.ide-frame .desk-welcome-tip[title] {
+  display: none;
+}
+.ide-frame .desk-welcome h2 {
+  font-weight: 500;
+  color: #a9afbc;
+  font-size: 16px;
+  margin: 0 0 7px;
+}
+.ide-frame .desk-welcome p {
+  max-width: 96%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: #8f95a3;
+}
+.ide-frame .desk-welcome-actions {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 245px;
+  margin: 4px auto;
+  flex-wrap: nowrap;
+}
+.ide-frame .desk-welcome-actions button {
+  background: none;
+  border: 0;
+  border-radius: 5px;
+  color: #a9afbc;
+  font-size: 13px;
+  width: 100%;
+  padding: 5px 10px;
+}
+.ide-frame .desk-welcome-actions button:hover {
+  background: #303238;
+  color: white;
+}
+.ide-frame .desk-welcome-actions kbd {
+  margin-left: auto;
+  background: none;
+  color: #719eed;
+  border: none;
+  font-size: 13px;
+}
+.ide-frame .evr-bar {
+  padding: 0 60px 0 10px;
+  height: 32px;
+}
+.ide-frame .evr-brand {
+  font-weight: 600;
+  color: #dfe1e5;
+  font-size: 13px;
+  gap: 6px;
+}
+.ide-frame .evr-brand svg {
+  display: none;
+}
+.ide-frame .evr-panehead {
+  height: 29px;
+  padding-left: 7px;
+}
+.ide-frame .evr-tab {
+  height: 28px;
+  border: 0;
+  border-radius: 4px 4px 0 0;
+  padding: 0 9px;
+}
+.ide-frame .evr-tabtitle {
+  font-size: 12px;
+}
+.ide-frame .evr-term .xterm-viewport {
+  background: var(--well) !important;
+}
+.ide-frame .evr-term .xterm .scrollbar.vertical {
+  opacity: 1;
+}
+.ide-frame .evr-term .xterm .scrollbar.vertical .slider {
+  background: #65676b99;
+  border-radius: 5px;
+}
+@media (max-height: 710px) {
+  .ide-frame .desk-welcome p {
+    display: none;
+  }
+}

@@ -1,0 +1,153 @@
+const { spawn, execFile } = require('node:child_process')
+const { dirname } = require('node:path')
+const { readFileSync } = require('node:fs')
+const { checkMetrics } = require('./domain.mjs')
+const { record, stamp, synthetic, sha } = require('./store.cjs')
+
+class Queue {
+  constructor(store, update) {
+    this.store = store
+    this.update = update
+    this.waiting = []
+    this.current = null
+  }
+  enqueue(id, items) {
+    this.store.get(id)
+    if (!items.length || items.length > 100) throw Error('每批支持 1 到 100 个任务')
+    const batch = items.map((item) => {
+      const { script, method, dataset, seed, params, builtin } = item
+      if (!method?.trim() || !dataset?.trim() || !/^\d{1,9}$/.test(seed))
+        throw Error('请填写方法、数据集和非负整数种子')
+      const version = builtin ? null : sha(readFileSync(script))
+      return record({
+        project: id,
+        script,
+        method,
+        dataset,
+        seed: String(seed),
+        params,
+        builtin,
+        version,
+        status: 'pending',
+        log: '',
+      })
+    })
+    this.store.transaction(() => batch.forEach((j) => this.store.job(j)))
+    this.waiting.push(...batch)
+    this.update(id)
+    this.next()
+  }
+  stop(id) {
+    const i = this.waiting.findIndex((j) => j.id === id)
+    if (i >= 0) {
+      const [job] = this.waiting.splice(i, 1)
+      job.status = 'cancelled'
+      this.store.job(job)
+      this.update(job.project)
+    } else if (this.current?.job.id === id) {
+      const { job, child } = this.current
+      job.status = 'cancelled'
+      if (child?.pid) {
+        if (process.platform === 'win32')
+          execFile(
+            'taskkill.exe',
+            ['/pid', String(child.pid), '/T', '/F'],
+            { windowsHide: true },
+            (err) => {
+              if (err) child.kill()
+            },
+          )
+        else child.kill()
+      }
+    }
+  }
+  next() {
+    if (this.current || !this.waiting.length || this.closing) return
+    const job = this.waiting.shift()
+    this.current = { job }
+    job.status = 'running'
+    job.started = stamp()
+    this.store.job(job)
+    this.update(job.project)
+    setImmediate(() => this.execute(job))
+  }
+  async execute(job) {
+    const { script, method, dataset, seed, params, project } = job
+    try {
+      if (job.status === 'cancelled') return
+      let result
+      if (job.builtin) result = synthetic(method, dataset, seed)
+      else {
+        if (sha(readFileSync(script)) !== job.version) throw Error('脚本在排队期间发生变化，请重新提交')
+        const args = [
+          '-u',
+          script,
+          '--seed',
+          seed,
+          ...Object.entries(params).flatMap(([k, v]) => ['--' + k, String(v)]),
+        ]
+        const command = ['python', ...args].map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')
+        const stdout = await new Promise((resolve, reject) => {
+          const child = spawn('python', args, {
+            cwd: dirname(script),
+            windowsHide: true,
+            env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+          })
+          this.current.child = child
+          let output = '',
+            lastUpdate = 0
+          for (const stream of [child.stdout, child.stderr]) {
+            stream.setEncoding('utf8')
+            stream.on('data', (s) => {
+              if (stream === child.stdout) output = (output + s).slice(-65536)
+              job.log = (job.log + s).slice(-16000)
+              if (Date.now() - lastUpdate > 600) {
+                this.store.job(job)
+                this.update(project)
+                lastUpdate = Date.now()
+              }
+            })
+          }
+          child.once('error', reject)
+          child.once('close', (code) =>
+            code === 0 ? resolve(output) : reject(Error('进程退出码 ' + code)),
+          )
+        })
+        const metrics = checkMetrics(JSON.parse(stdout.trim().split(/\r?\n/).at(-1)))
+        result = record({
+          script,
+          method,
+          dataset,
+          seed,
+          params,
+          metrics,
+          version: job.version,
+          command,
+          source: script,
+          environment: process.platform + ' ' + process.arch,
+          raw: stdout.trim().split(/\r?\n/).at(-1),
+        })
+      }
+      if (job.status === 'cancelled') return
+      result.jobId = job.id
+      this.store.transaction(() => {
+        this.store.change(project, { field: 'append', value: [result] })
+        job.status = 'done'
+        job.finished = stamp()
+        this.store.job(job)
+      })
+    } catch (e) {
+      if (job.status !== 'cancelled') {
+        job.status = 'failed'
+        job.error = e.message
+      }
+    } finally {
+      job.finished = stamp()
+      this.store.job(job)
+      this.current = null
+      this.update(project)
+      this.next()
+    }
+  }
+}
+module.exports = { Queue }
