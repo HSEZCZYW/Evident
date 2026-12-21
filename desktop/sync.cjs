@@ -1310,4 +1310,6 @@ async function sync(data, ctx) {
   return handleAction(data, ctx)
 }
 
-module.exports = { sync }
+module.exports = {
+  sync, validateWindowsName, validateRel, localChild, inspectLocalTarget, ensureLocalDir,
+}

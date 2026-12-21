@@ -1,3 +1,5 @@
+import { pairKey, lower } from './domain.mjs'
+
 // Exact two-sided sign test, excluding equal pairs. Work in log space for large n.
 function binomialTail(n, k) {
   let term = -n * Math.LN2
@@ -32,12 +34,22 @@ export function ablation(table, metric, baseline, minimize) {
 }
 
 export function analysisReport({ table, directions = {}, task, source, ablationRows = [] }) {
+  const sources = new Set(source ? [source] : [])
+  for (const row of table.rows) {
+    for (const cell of Object.values(row.cells)) {
+      for (const r of cell?.records || []) {
+        sources.add([r.taskId || '未关联', r.sourcePath || r.source, r.sourceHash].filter(Boolean).join(' · '))
+      }
+    }
+  }
   const lines = [
     '# ' + (task?.title || table.dataset) + ' 分析报告',
     '',
     '- 数据集：' + table.dataset,
     '- 生成时间：' + new Date().toISOString(),
-    source ? '- 数据来源：' + source : null,
+    '- 统计范围：' + (task?.id ? '当前任务' : '全项目，按方法汇总所有任务及未关联记录'),
+    ...[...sources].map((s) => '- 数据来源：' + s),
+    '- 指标方向：' + table.metrics.map((m) => m + ((directions[m] ?? lower(m)) ? ' ↓' : ' ↑')).join('、'),
     task?.id ? '- 任务 ID：' + task.id : null,
     task?.path ? '- 实验目录：' + (task.remote ? task.remote + ' ' : '') + task.path : null,
     '',
@@ -61,17 +73,27 @@ export function analysisReport({ table, directions = {}, task, source, ablationR
         ' |',
     )
   }
-  lines.push('', '## 说明', '', '均值为有效种子的算术平均。样本标准差使用 n − 1。单次运行不报告标准差。', '')
+  lines.push('', '## 说明', '', '均值为有效记录的算术平均。样本标准差使用 n − 1。单次运行不报告标准差。', '')
   if (ablationRows.length) {
-    lines.push('## 消融比较', '', '| 方法 | 对照 | 指标 | 均值差 | 配对 | 胜/平/负 | p |', '| --- | --- | --- | --- | --- | --- | --- |')
+    const baselines = [...new Set(ablationRows.map((row) => row.baseline))].join('、')
+    lines.push(
+      '## 消融比较',
+      '',
+      '- 基线：' + baselines,
+      '',
+      '| 方法 | 对照基线 | 指标（方向） | 全记录均值差 | 配对平均差 | 配对数 | 胜/平/负 | p |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    )
     for (const row of ablationRows) {
+      const minimize = directions[row.metric] ?? lower(row.metric)
       lines.push(
         '| ' +
           [
             row.method,
             row.baseline,
-            row.metric,
+            row.metric + (minimize ? ' ↓ 越低越好' : ' ↑ 越高越好'),
             row.delta.toFixed(5),
+            row.difference == null ? '—' : row.difference.toFixed(5),
             row.count,
             row.wins + '/' + row.ties + '/' + row.losses,
             row.p === null ? '—' : Number(row.p.toPrecision(5)),
@@ -79,7 +101,11 @@ export function analysisReport({ table, directions = {}, task, source, ablationR
           ' |',
       )
     }
-    lines.push('', '配对比较仅使用共同种子。双侧符号检验未做多重比较校正。', '')
+    lines.push(
+      '',
+      '全记录均值差 = 该方法全部有效记录均值 − 基线均值。配对平均差 = 同一任务、同一数据集、同一字符串种子的共同种子配对（该方法 − 基线）的均值；未关联任务的记录单独成组，不跨组配对。正差值表示该方法数值更高，请结合指标方向解读。双侧符号检验剔除平局，未做多重比较校正。',
+      '',
+    )
   }
   const missing = table.metrics.filter((m) => table.rows.some((r) => !r.cells[m]))
   if (missing.length) lines.push('缺失指标：' + missing.join('、') + '。', '')
@@ -88,14 +114,26 @@ export function analysisReport({ table, directions = {}, task, source, ablationR
 }
 
 export function compareSeeds(a, b, metric, minimize) {
-  const baseline = new Map(b.map((r) => [r.seed, r.metrics[metric]]))
+  const baseline = new Map()
+  for (const run of b) {
+    const value = run.metrics[metric]
+    if (!Number.isFinite(value)) continue
+    const id = pairKey(run)
+    if (!baseline.has(id)) baseline.set(id, [])
+    baseline.get(id).push(value)
+  }
+  const used = new Map()
   let wins = 0,
     losses = 0,
     ties = 0,
     sum = 0
   for (const run of a) {
-    if (!baseline.has(run.seed)) continue
-    const delta = run.metrics[metric] - baseline.get(run.seed)
+    const id = pairKey(run)
+    const values = baseline.get(id)
+    const index = used.get(id) || 0
+    if (!values || index >= values.length || !Number.isFinite(run.metrics[metric])) continue
+    used.set(id, index + 1)
+    const delta = run.metrics[metric] - values[index]
     sum += delta
     if (delta === 0) ties++
     else if (minimize ? delta < 0 : delta > 0) wins++

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link2, Unlink, LocateFixed } from 'lucide-react'
 import { useApp, Modal, Field, Select, Button, Submit, item } from './ui'
-import { unique, summarize, format, lower } from '../desktop/domain.mjs'
+import { unique, summarize, format, lower, scopedRuns } from '../desktop/domain.mjs'
 
 function evidence(runs, dataset, metric) {
   return runs.filter((r) => r.dataset === dataset && Number.isFinite(r.metrics[metric]))
@@ -11,19 +11,22 @@ function match(text, quote) {
   return start !== -1 && text.indexOf(quote, start + 1) === -1
 }
 export function ClaimEditor({ data }) {
-  const { p, runs, change, close } = useApp()
+  const { p, runs, change, close, taskId } = useApp()
   const claims = p.claims || []
   const existing = claims.find((x) => x.id === data.id)
-  const names = unique(runs.map((r) => r.dataset))
+  const boundTask = existing ? existing.taskId || '' : taskId || ''
+  const scoped = scopedRuns(runs, boundTask)
+  const names = unique(scoped.map((r) => r.dataset))
   const [dataset, setDataset] = useState(names.includes(data.dataset) ? data.dataset : names[0])
-  const table = summarize(runs, dataset)
+  const table = summarize(scoped, dataset)
   const [chosen, set] = useState(data.metric)
   const [quote, edit] = useState(data.quote)
   const metric = table.metrics.includes(chosen) ? chosen : table.metrics[0]
-  const attachments = evidence(runs, dataset, metric)
+  const attachments = evidence(scoped, dataset, metric)
   const valid = quote.trim() && match(p.manuscript, quote.trim())
   async function confirm() {
     const claim = item({
+      taskId: boundTask,
       quote: quote.trim(),
       dataset,
       metric,
@@ -112,9 +115,12 @@ export function Claims({ editor, text }) {
       </div>
       {!claims.length && <p>选中正文中的一句结论，关联支持它的实验指标。</p>}
       {claims.map((claim) => {
-        const ids = evidence(runs, claim.dataset, claim.metric).map((r) => r.id)
+        const scoped = scopedRuns(runs, claim.taskId)
+        const ids = evidence(scoped, claim.dataset, claim.metric).map((r) => r.id)
+        const linked = new Set(claim.runIds || [])
         const changed =
-          JSON.stringify(ids) !== JSON.stringify(claim.runIds) ||
+          ids.length !== linked.size ||
+          ids.some((id) => !linked.has(id)) ||
           (p.directions[claim.metric] ?? lower(claim.metric)) !== claim.minimize
         const found = match(text, claim.quote)
         const sources = new Set(claim.runIds)

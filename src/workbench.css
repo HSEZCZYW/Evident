@@ -64,6 +64,57 @@ input[type='radio'] {
   height: 100%;
   min-height: 0;
 }
+.research-shell {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.research-shell .research-view {
+  flex: 1;
+  min-width: 0;
+}
+.assistant-side {
+  width: min(360px, 34vw);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-left: 1px solid var(--line, #3c3f41);
+  background: var(--well, #2b2d30);
+  overflow: auto;
+}
+.assistant-side b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.assistant-log {
+  flex: 1;
+  min-height: 160px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.assistant-msg {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #313438;
+}
+.assistant-msg.user {
+  background: #3a3d42;
+}
+.assistant-msg p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+.assistant-notes {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  font: inherit;
+  color: var(--dim, #9196a1);
+}
 .shell.research main {
   --pane: min(var(--panel-width), 24vw);
   display: grid;
@@ -76,7 +127,8 @@ input[type='radio'] {
 }
 .project-pane,
 .page-strip,
-.research .research-view {
+.research .research-view,
+.research .research-shell {
   background: var(--well);
 }
 .project-pane {
@@ -266,8 +318,12 @@ input[type='radio'] {
 .page-tab button + button svg {
   color: #bcbec4;
 }
-.research .research-view {
+.research .research-shell {
   grid-area: 2/3/3/4;
+  min-width: 0;
+  min-height: 0;
+}
+.research .research-view {
   border-radius: 0 0 8px 8px;
   overflow: auto;
   container: workspace / inline-size;

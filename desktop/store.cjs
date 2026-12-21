@@ -1,20 +1,64 @@
 const { DatabaseSync } = require('node:sqlite')
 const { randomUUID, createHash } = require('node:crypto')
 const { readFileSync } = require('node:fs')
-const bench = require('../bench/clustering.cjs')
-const { checkMetrics } = require('./domain.mjs')
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
-const version = sha(readFileSync(require.resolve('../bench/clustering.cjs')))
 const stamp = () => new Date().toISOString()
 const record = (item) => ({ ...item, id: randomUUID(), at: stamp() })
+const MAX_SYNC_MINUTES = 35791
+const TASK_RUNTIME_FIELDS = ['mirror', 'mirrorFiles', 'lastSync', 'lastSyncFiles', 'syncError']
+
+let benchCache = null
+let domainCache = null
+let versionCache = ''
+function bench() {
+  if (!benchCache) benchCache = require('../bench/clustering.cjs')
+  return benchCache
+}
+function domain() {
+  if (!domainCache) domainCache = require('./domain.mjs')
+  return domainCache
+}
+function version() {
+  if (!versionCache) versionCache = sha(readFileSync(require.resolve('../bench/clustering.cjs')))
+  return versionCache
+}
+function normalizeSyncMinutes(value) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SYNC_MINUTES
+    ? value
+    : 0
+}
+function stripRuntime(task) {
+  const next = { ...task }
+  for (const field of TASK_RUNTIME_FIELDS) delete next[field]
+  return next
+}
+function sanitizeTask(task, previous, { restore = false } = {}) {
+  if (!task || typeof task !== 'object') return task
+  const next = stripRuntime(task)
+  if (restore) next.syncMinutes = 0
+  else if (task.syncMinutes === undefined && previous)
+    next.syncMinutes = normalizeSyncMinutes(previous.syncMinutes)
+  else next.syncMinutes = normalizeSyncMinutes(task.syncMinutes)
+  if (previous && !restore) {
+    const rebound = previous.remote !== next.remote || previous.path !== next.path
+    if (!rebound) {
+      for (const field of TASK_RUNTIME_FIELDS) {
+        if (previous[field] !== undefined) next[field] = previous[field]
+      }
+    }
+  }
+  if (typeof next.syncError !== 'string') next.syncError = ''
+  return next
+}
 function synthetic(method, dataset, seed) {
+  const b = bench()
   return record({
     method,
     dataset,
     seed: String(seed),
-    metrics: bench.run(method, dataset, Number(seed)),
+    metrics: b.run(method, dataset, Number(seed)),
     source: '内置合成数据 · 逐种子生成样本与初始化',
-    version,
+    version: version(),
     params: { points: 400, groups: 4 },
     command: 'node bench/clustering.cjs "' + method + '" ' + dataset + ' ' + seed,
     environment: process.platform + ' · Node ' + process.versions.node,
@@ -34,8 +78,9 @@ function project(name, example = false) {
     example,
   })
   if (example) {
-    for (const dataset of [...bench.datasets].reverse())
-      for (const method of bench.methods)
+    const b = bench()
+    for (const dataset of [...b.datasets].reverse())
+      for (const method of b.methods)
         for (let i = 1; i <= 10; i++) data.runs.push(synthetic(method, dataset, i))
     data.manuscript =
       '\\section{实验设计}\n在三个合成数据集上比较四种聚类方法。每种方法均使用相同的十个种子，每个种子同时决定数据生成和算法初始化。结果报告均值与样本标准差。'
@@ -83,6 +128,7 @@ function validateProject(p) {
       ))
   )
     throw Error('结论记录无效')
+  const { checkMetrics } = domain()
   for (const r of p.runs) {
     checkMetrics(r.metrics)
     if (![r.method, r.dataset, r.seed].every((x) => typeof x === 'string' && x.trim()))
@@ -147,12 +193,14 @@ class Store {
         p.snapshots = value.snapshots
         p.manuscript = value.manuscript
         break
-      case 'append':
+      case 'append': {
+        const { checkMetrics } = domain()
         for (const item of value) {
           checkMetrics(item.metrics)
           p.runs.push(record(item))
         }
         break
+      }
       case 'exclude': {
         const run = p.runs.find((r) => r.id === value)
         if (!run) throw Error('找不到记录')
@@ -164,7 +212,7 @@ class Store {
       case 'manuscript':
       case 'plans':
       case 'journals':
-      case 'tasks':
+      case 'autoRoots':
       case 'tableText':
       case 'styles':
       case 'claims':
@@ -174,9 +222,52 @@ class Store {
       case 'flow':
         p[field] = value
         break
+      case 'tasks': {
+        if (!Array.isArray(value)) throw Error('目录或日志格式无效')
+        const previous = p.tasks || []
+        const prevById = new Map(previous.map((task) => [task && task.id, task]))
+        // Remember manual removals so a watcher event cannot immediately re-add them.
+        const removed = new Set(p.ignoredTaskPaths || [])
+        const kept = new Set(value.map((t) => t && t.id))
+        for (const task of previous) {
+          if (!task.remote && !kept.has(task.id)) removed.add(task.path)
+        }
+        for (const task of value) if (task && !task.remote) removed.delete(task.path)
+        p.ignoredTaskPaths = [...removed]
+        p.tasks = value.map((task) => sanitizeTask(task, task && prevById.get(task.id)))
+        break
+      }
       default:
         throw Error('未知操作')
     }
+    validateProject(p)
+    return this.save(p)
+  }
+  updateTaskRuntime(id, taskId, patch, guard) {
+    if (!patch || typeof patch !== 'object') return null
+    const p = this.get(id)
+    const task = (p.tasks || []).find((item) => item && item.id === taskId)
+    if (!task) return null
+    if (typeof guard === 'function' && !guard(task)) return null
+    let changed = false
+    for (const field of TASK_RUNTIME_FIELDS) {
+      if (!Object.hasOwn(patch, field)) continue
+      const value = patch[field]
+      if (field === 'mirror') {
+        if (typeof value !== 'string' || !value.trim()) continue
+      } else if (field === 'mirrorFiles') {
+        if (!Array.isArray(value)) continue
+      } else if (field === 'syncError') {
+        if (typeof value !== 'string') continue
+      } else if (field === 'lastSync') {
+        if (typeof value !== 'string') continue
+      } else if (field === 'lastSyncFiles') {
+        if (!Number.isFinite(value)) continue
+      }
+      task[field] = value
+      changed = true
+    }
+    if (!changed) return null
     validateProject(p)
     return this.save(p)
   }
@@ -184,7 +275,11 @@ class Store {
     const { schema, data } = JSON.parse(text)
     if (schema !== 1) throw Error('不支持此备份版本')
     validateProject(data)
-    return this.save({ ...data, id: randomUUID(), name: data.name + ' · 恢复' })
+    const clean = {
+      ...data,
+      tasks: (data.tasks || []).map((task) => sanitizeTask(task, null, { restore: true })),
+    }
+    return this.save({ ...clean, id: randomUUID(), name: data.name + ' · 恢复' })
   }
   jobs(id) {
     const rows = id

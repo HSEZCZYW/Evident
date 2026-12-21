@@ -51,8 +51,25 @@ async function shrink(file) {
   bitmap.close()
   return canvas.toDataURL('image/png')
 }
+function sourceText(value) {
+  return typeof value === 'string' ? value : value == null ? '' : String(value)
+}
+function columnsOf(records) {
+  const columns = []
+  const seen = new Set()
+  for (const row of records || []) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+    for (const key of Object.keys(row)) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        columns.push(key)
+      }
+    }
+  }
+  return columns
+}
 export function Plot({ incoming }) {
-  const { p, change, toast, task, go } = useApp()
+  const { p, change, toast, task: currentTask, go } = useApp()
   const [cfg, set] = useState(base)
   const [data, load] = useState({ columns: [], rows: [], name: '' })
   const [preview, show] = useState('')
@@ -62,13 +79,52 @@ export function Plot({ incoming }) {
   const [error, fail] = useState('')
   const [previous, undo] = useState(null)
   const [stale, mark] = useState(false)
+  const [source, setSource] = useState('')
+  const [targetId, setTargetId] = useState('')
+  const [archiving, setArchiving] = useState(false)
+  const [archiveNote, setArchiveNote] = useState(null)
   const fileRef = useRef()
   const { columns, rows, name } = data
   const isTSNE = cfg.kind === 'tsne'
   const generation = useRef(0)
+  const drawToken = useRef(0)
+  const busyRef = useRef(false)
+  const busyToken = useRef(0)
+  const archiveRef = useRef(false)
+  const committed = useRef(null)
+  const fileToken = useRef(0)
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+  function beginBusy(message) {
+    const token = ++busyToken.current
+    busyRef.current = true
+    fail('')
+    if (message) wait(message)
+    return token
+  }
+  function endBusy(token) {
+    if (busyToken.current !== token) return
+    busyRef.current = false
+    if (alive.current) wait('')
+  }
   function edit(patch) {
+    generation.current++
+    committed.current = null
     mark(true)
+    setArchiveNote(null)
     set((c) => ({ ...c, ...patch }))
+  }
+  function replaceConfig(next, dirty = true) {
+    generation.current++
+    committed.current = null
+    mark(dirty)
+    setArchiveNote(null)
+    set(next)
   }
   function numeric(list, records) {
     return list.filter((k) =>
@@ -87,7 +143,16 @@ export function Plot({ incoming }) {
     )
     return { kind, x, group, ys: kind === 'tsne' ? ys : ys.slice(0, 8) }
   }
-  function parse(text, name) {
+  function resetForData(cols, records, fileName) {
+    generation.current++
+    committed.current = null
+    load({ columns: cols, rows: records, name: fileName })
+    show('')
+    fail('')
+    undo(null)
+    mark(true)
+  }
+  function parse(text, fileName) {
     const res = Papa.parse(text.replace(/^\uFEFF/, ''), {
       header: true,
       skipEmptyLines: 'greedy',
@@ -96,49 +161,115 @@ export function Plot({ incoming }) {
     const cols = res.meta.fields || []
     if (res.errors.length || res.meta.renamedHeaders || cols.length < 2 || !res.data.length)
       throw Error('请检查 CSV 列名、分隔符与数据行')
-    generation.current++
-    load({ columns: cols, rows: res.data, name })
-    show('')
-    fail('')
-    undo(null)
-    edit(mapping(cfg.kind, cols, res.data))
+    resetForData(cols, res.data, fileName)
+    set((c) => ({ ...c, ...mapping(c.kind, cols, res.data) }))
+    return { columns: cols, rows: res.data }
+  }
+  async function renderPreview(config, records, labelName) {
+    const gen = generation.current
+    const token = ++drawToken.current
+    try {
+      const output = await invoke('plot', { rows: records, config, format: 'preview' })
+      if (!alive.current) return false
+      if (gen !== generation.current || token !== drawToken.current) return false
+      show(output)
+      mark(false)
+      committed.current = { rows: records, config, name: labelName ?? name }
+      return true
+    } catch (e) {
+      if (alive.current && gen === generation.current && token === drawToken.current) fail(e.message)
+      return false
+    }
+  }
+  async function drawIncoming(config, records, labelName) {
+    const token = beginBusy('正在绘制…')
+    try {
+      await renderPreview(config, records, labelName)
+    } finally {
+      endBusy(token)
+    }
   }
   useEffect(() => {
-    if (incoming)
-      try {
-        parse(incoming.text, incoming.name)
-        if (incoming.config) edit({ ...incoming.config })
-      } catch (e) {
-        fail(e.message)
-      }
-  }, [incoming])
-  async function file(f) {
-    if (!f || busy) return
-    if (f.size > 12 * 1024 * 1024) throw Error('单个文件上限 12 MB')
-    if (f.type.startsWith('image/')) ref(await shrink(f))
-    else parse(await f.text(), f.name)
-  }
-  async function draw(config, format = 'preview') {
-    const current = generation.current
-    fail('')
-    wait('正在绘制…')
+    if (!incoming) return
     try {
-      const output = await invoke('plot', { rows, config, format })
-      if (current !== generation.current) return
-      if (format === 'preview') {
-        show(output)
-        mark(false)
-      } else if (output) toast('图形已导出')
+      const nextSource = sourceText(incoming.source)
+      const nextTarget = incoming.taskId || ''
+      setSource(nextSource)
+      setTargetId(nextTarget)
+      setArchiveNote(null)
+      if (Array.isArray(incoming.rows)) {
+        const records = incoming.rows
+        const cols =
+          Array.isArray(incoming.columns) && incoming.columns.length
+            ? incoming.columns
+            : columnsOf(records)
+        if (!records.length || !cols.length) throw Error('绘图配置中没有可用的数据行')
+        const fileName = incoming.name || ''
+        resetForData(cols, records, fileName)
+        const config = incoming.config || { ...base, ...mapping(cfg.kind, cols, records) }
+        replaceConfig(config, true)
+        drawIncoming(config, records, fileName)
+      } else if (typeof incoming.text === 'string') {
+        const parsed = parse(incoming.text, incoming.name || '')
+        if (incoming.config) {
+          replaceConfig(incoming.config, true)
+          if (incoming.redraw) drawIncoming(incoming.config, parsed.rows, incoming.name || '')
+        }
+      } else if (incoming.config) {
+        replaceConfig(incoming.config, true)
+      }
     } catch (e) {
       fail(e.message)
+    }
+  }, [incoming])
+  async function file(f) {
+    if (!f || busyRef.current) return
+    const token = ++fileToken.current
+    try {
+      if (f.size > 12 * 1024 * 1024) throw Error('单个文件上限 12 MB')
+      if (f.type.startsWith('image/')) {
+        const picture = await shrink(f)
+        if (!alive.current || token !== fileToken.current) return
+        ref(picture)
+        return
+      }
+      const text = await f.text()
+      if (!alive.current || token !== fileToken.current) return
+      parse(text, f.name)
+      setSource('')
+      setTargetId('')
+      setArchiveNote(null)
+      fail('')
+    } catch (e) {
+      if (alive.current && token === fileToken.current) fail(e.message)
+    }
+  }
+  async function draw(config = cfg, format = 'preview') {
+    if (!rows.length) return
+    if (busyRef.current) return
+    const token = beginBusy('正在绘制…')
+    if (format === 'preview') {
+      setArchiveNote(null)
+      try {
+        await renderPreview(config, rows, name)
+      } finally {
+        endBusy(token)
+      }
+      return
+    }
+    try {
+      const output = await invoke('plot', { rows, config, format })
+      if (alive.current && output) toast('图形已导出')
+    } catch (e) {
+      if (alive.current) fail(e.message)
     } finally {
-      wait('')
+      endBusy(token)
     }
   }
   async function agent() {
-    const current = generation.current
-    wait('正在调整样式…')
-    fail('')
+    if (busyRef.current) return
+    const gen = generation.current
+    const token = beginBusy('正在调整样式…')
     try {
       const next = await invoke('style', {
         config: cfg,
@@ -146,14 +277,14 @@ export function Plot({ incoming }) {
         instruction: request,
         image: reference,
       })
-      if (current !== generation.current) return
+      if (!alive.current || gen !== generation.current) return
       undo(cfg)
-      edit(next)
-      await draw(next)
+      replaceConfig(next, true)
+      await renderPreview(next, rows, name)
     } catch (e) {
-      fail(e.message)
+      if (alive.current && gen === generation.current) fail(e.message)
     } finally {
-      wait('')
+      endBusy(token)
     }
   }
   function input(k, label, type = 'text') {
@@ -168,6 +299,53 @@ export function Plot({ incoming }) {
       </Field>
     )
   }
+  const tasks = p.tasks || []
+  const boundTask = tasks.find((t) => t.id === targetId)
+  const canArchive = !!boundTask && !!preview && !stale && !busy && !archiving && rows.length > 0
+  async function archive() {
+    if (archiveRef.current || !canArchive) return
+    const snapshot = committed.current
+    if (!snapshot) return
+    const task = boundTask
+    const png = preview
+    const payloadRows = snapshot.rows
+    const payloadConfig = snapshot.config
+    const payloadSource = sourceText(source)
+    const payloadName = (snapshot.name || name || 'figure').replace(/\.[^.]+$/, '') || 'figure'
+    archiveRef.current = true
+    setArchiving(true)
+    setArchiveNote(null)
+    try {
+      const pdf = await invoke('plot', {
+        rows: payloadRows,
+        config: payloadConfig,
+        format: 'pdf',
+        raw: true,
+      })
+      const saved = await invoke('flow', {
+        id: p.id,
+        op: 'archivePlot',
+        taskId: task.id,
+        name: payloadName,
+        rows: payloadRows,
+        config: payloadConfig,
+        source: payloadSource,
+        png,
+        pdf,
+      })
+      if (!alive.current) return
+      const message = '已归档到实验 figures：' + (saved?.png || saved?.config || '')
+      setArchiveNote({ ok: true, text: message })
+      toast(message)
+    } catch (e) {
+      if (!alive.current) return
+      setArchiveNote({ ok: false, text: '归档失败：' + (e?.message || String(e)) })
+    } finally {
+      archiveRef.current = false
+      if (alive.current) setArchiving(false)
+    }
+  }
+  const returnTask = boundTask || currentTask
   return (
     <div
       onDragOver={(e) => e.preventDefault()}
@@ -205,32 +383,12 @@ export function Plot({ incoming }) {
         >
           绘制图形
         </Button>
-        {task && (
-          <Button
-            disabled={!!busy || !preview}
-            onClick={async () => {
-              const pdf = await invoke('plot', {
-                rows,
-                config: cfg,
-                format: 'pdf',
-                raw: true,
-              })
-              const saved = await invoke('flow', {
-                id: p.id,
-                op: 'archivePlot',
-                taskId: task.id,
-                config: cfg,
-                name: (name || 'figure').replace(/\.[^.]+$/, ''),
-                png: preview,
-                pdf,
-              })
-              toast('已归档到实验 figures：' + (saved.png || saved.config))
-            }}
-          >
+        {(tasks.length > 0 || targetId) && (
+          <Button disabled={!canArchive} onClick={archive}>
             归档到当前实验
           </Button>
         )}
-        {task && <Button onClick={() => go('tasks')}>返回 {task.title}</Button>}
+        {returnTask && <Button onClick={() => go('tasks')}>返回 {returnTask.title}</Button>}
       </Head>
       <div className="plotstudio">
         <div className="stack">
@@ -250,7 +408,38 @@ export function Plot({ incoming }) {
                 ))}
               </div>
             </div>
+            <div className="between wrap">
+              <small>
+                任务：{boundTask ? boundTask.title : '未绑定'}
+                {boundTask ? (boundTask.remote ? ' · SSH' : ' · 本机') : ''}
+                {' · '}来源文件：{source || (name ? '手动导入 ' + name : '未载入')}
+                {' · '}有效行数：{rows.length}
+              </small>
+              {(tasks.length > 0 || targetId) && (
+                <Field label="归档任务">
+                  <Select
+                    disabled={archiving || !!busy}
+                    items={[
+                      ['', '选择任务'],
+                      ...tasks.map((t) => [t.id, t.title]),
+                    ]}
+                    value={boundTask ? targetId : ''}
+                    onChange={(e) => {
+                      setTargetId(e.target.value)
+                      setArchiveNote(null)
+                    }}
+                  />
+                </Field>
+              )}
+            </div>
             {error && <div className="error">{error}</div>}
+            {archiveNote &&
+              (archiveNote.ok ? (
+                <p>{archiveNote.text}</p>
+              ) : (
+                <div className="error">{archiveNote.text}</div>
+              ))}
+            {archiving && <p>正在归档…</p>}
             {preview ? (
               <img className="preview" src={preview} />
             ) : (

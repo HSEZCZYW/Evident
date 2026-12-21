@@ -211,6 +211,7 @@ export function Launch({ data }) {
   const [seeds, setSeeds] = useState(data?.seed || '1, 2, 3')
   const [params, setParams] = useState(JSON.stringify(data?.params || {}))
   const [issue, setIssue] = useState('')
+  const [boundTask, bindTask] = useState(data ? data.taskId || '' : taskId || '')
   async function run() {
     setIssue('')
     try {
@@ -233,7 +234,7 @@ export function Launch({ data }) {
           builtin,
           seed,
           params: settings,
-          taskId: data?.taskId || taskId || '',
+          taskId: boundTask || '',
         })),
       )
       if (await invoke('enqueue', { id: p.id, items })) {
@@ -287,6 +288,16 @@ export function Launch({ data }) {
         <Field label="随机种子（逗号分隔）">
           <input value={seeds} onChange={(e) => setSeeds(e.target.value)} />
         </Field>
+        <Field label="关联实验任务">
+          <Select
+            value={boundTask}
+            items={[
+              ['', '不关联'],
+              ...(p.tasks || []).map((t) => [t.id, t.title]),
+            ]}
+            onChange={(e) => bindTask(e.target.value)}
+          />
+        </Field>
         {!builtin && (
           <>
             <Field
@@ -321,6 +332,7 @@ export function JobDetails({ data }) {
   const { jobs, open, p, close } = useApp()
   const job = jobs.find((j) => j.id === data.id) || data
   const result = p.runs.find((r) => r.jobId === job.id)
+  const linked = (p.tasks || []).find((t) => t.id === job.taskId)
   return (
     <Modal title="任务详情" wide>
       <div className="stack">
@@ -330,6 +342,7 @@ export function JobDetails({ data }) {
         <p>
           {job.script || '内置实验'} · {date(job.at)}
         </p>
+        <small>关联任务：{linked ? linked.title : '未关联'}</small>
         <Code>{JSON.stringify(job.params, null, 2)}</Code>
         {job.error && <div className="error">{job.error}</div>}
         <Code>{job.log || '暂无控制台输出'}</Code>

@@ -21,7 +21,7 @@ import {
   ListChecks,
 } from 'lucide-react'
 import { Button, Modal, Submit, Empty, Field, Tabs, Head, date, invoke, useApp, item } from './ui'
-import { summarize, fingerprint, latex } from '../desktop/domain.mjs'
+import { summarize, fingerprint, latex, scopedRuns, tableRunIds } from '../desktop/domain.mjs'
 
 function Remove({ onClick }) {
   const [sure, set] = useState(false)
@@ -418,7 +418,7 @@ export function Manuscript() {
   const linked = p.snapshots
     .filter((x) => text.includes('% evident:' + x.id + '\n'))
     .map((x) => {
-      const table = summarize(runs, x.dataset)
+      const table = summarize(scopedRuns(runs, x.taskId), x.dataset)
       const block = '% evident:' + x.id + '\n' + x.tex + '\n% end:' + x.id
       return {
         ...x,
@@ -429,15 +429,17 @@ export function Manuscript() {
       }
     })
   async function refresh(x) {
-    const tex = latex(x.table, p.directions, x.precision)
+    const table = summarize(scopedRuns(runs, x.taskId), x.dataset)
+    const tex = latex(table, p.directions, x.precision)
     const saved = p.snapshots.map((s) =>
       s.id === x.id
         ? {
             ...s,
+            taskId: x.taskId || '',
             at: new Date().toISOString(),
             tex,
-            runIds: runs.filter((r) => r.dataset === x.dataset).map((r) => r.id),
-            fingerprint: fingerprint(x.table, p.directions),
+            runIds: tableRunIds(table),
+            fingerprint: fingerprint(table, p.directions),
           }
         : s,
     )
@@ -498,12 +500,13 @@ export function Manuscript() {
                   </em>
                 </div>
                 <small>
-                  {date(x.at)} · {x.runIds.length} 条来源
+                  {date(x.at)} · {(x.runIds || []).length} 条来源
+                  {x.taskId ? ' · 任务 ' + x.taskId : ' · 全项目'}
                 </small>
                 <details>
                   <summary>来源记录</summary>
                   {p.runs
-                    .filter((r) => x.runIds.includes(r.id))
+                    .filter((r) => (x.runIds || []).includes(r.id))
                     .map((r) => (
                       <button className="projectline" key={r.id} onClick={() => open('run', r)}>
                         {r.method} · Seed {r.seed}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import {
@@ -261,27 +261,54 @@ export function NewTask({ data }) {
   )
 }
 
-function TaskDetail({ task, summary, error, reload }) {
-  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask, watchSeq } = useApp()
-  const [tab, view] = useState('task')
+function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
+  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask, watchSeq, taskTab, setTaskTab } = useApp()
+  const tab = taskTab || 'task'
+  const view = (next) => setTaskTab(next)
   const [draft, edit] = useState('')
   const [writing, write] = useState(false)
   const [stale, setStale] = useState([])
   const [remoteInfo, setRemote] = useState(null)
-  const [syncMin, setSync] = useState(String(task.syncMinutes || ''))
+  const [syncMin, setSync] = useState(
+    task.syncMinutes == null ? '' : String(task.syncMinutes),
+  )
+  const [pending, setPending] = useState('')
+  const [actionError, setActionError] = useState('')
+  const [syncTip, setSyncTip] = useState('')
+  const [pendingConfig, setPendingConfig] = useState(null)
+  const busyRef = useRef('')
+  const alive = useRef(true)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
   const { path: file, remote } = task
+  const offline = !!summary?.offline || !!offlineProp
+  const rootFile = offline ? task.mirror || file : file
+  const rootRemote = offline ? '' : remote
   const items = summary?.items || []
   const reports = items.filter(
     (x) => /\.md$/i.test(x.name) && !/^(task|plan|任务说明)\.md$/i.test(x.name),
   )
-  const scripts = items.filter((x) => /\.py$/i.test(x.name))
+  const dataFiles = items.filter(
+    (x) => /\.(csv|tsv|jsonl?|xlsx)$/i.test(x.name) && !/\.plot\.json$/i.test(x.name),
+  )
+  const csvFiles = dataFiles.filter((x) => /\.(csv|tsv)$/i.test(x.name))
+  const importFiles = dataFiles.filter((x) => /\.(csv|tsv|jsonl?)$/i.test(x.name))
+  const scripts = items.filter(
+    (x) => /\.py$/i.test(x.name) && !/\.plot\.py$/i.test(x.name),
+  )
   const logs = items.filter((x) => /\.(log|txt|out|err)$/i.test(x.name))
-  const figures = items.filter((x) => /\.(png|pdf|svg|plot\.json)$/i.test(x.name) || /\.plot\.json$/i.test(x.name))
+  const figures = items.filter(
+    (x) => /\.(png|pdf|svg)$/i.test(x.name) || /\.plot\.json$/i.test(x.name),
+  )
   const list =
     tab === 'analysis'
       ? reports
       : tab === 'results'
-        ? items.filter((x) => /\.(csv|tsv|jsonl?|xlsx)$/i.test(x.name))
+        ? dataFiles
         : tab === 'scripts'
           ? scripts
           : tab === 'logs'
@@ -295,10 +322,32 @@ function TaskDetail({ task, summary, error, reload }) {
   const done = status === 'done'
   useEffect(() => {
     focusTask(task.id)
+    let cancel = false
     flow(p.id, 'stale', { taskId: task.id })
-      .then((r) => setStale(r.stale || []))
-      .catch(() => setStale([]))
+      .then((r) => {
+        if (!cancel) setStale(r?.stale || [])
+      })
+      .catch(() => {
+        if (!cancel) setStale([])
+      })
+    return () => {
+      cancel = true
+    }
   }, [task.id, summary?.items?.length, watchSeq])
+  async function run(key, fn) {
+    if (busyRef.current) return
+    busyRef.current = key
+    setPending(key)
+    setActionError('')
+    try {
+      await fn()
+    } catch (e) {
+      if (alive.current) setActionError(e?.message || String(e))
+    } finally {
+      busyRef.current = ''
+      if (alive.current) setPending('')
+    }
+  }
   async function handoff() {
     const destination = (remote ? remote + ' ' : '') + file
     const brief = [
@@ -319,13 +368,158 @@ function TaskDetail({ task, summary, error, reload }) {
     )
   }
   async function save() {
-    const name = 'analysis-' + new Date().toISOString().replace(/[.:]/g, '-') + '.md'
-    const parent = await io(p.id, 'list', { file, remote })
-    const folder = parent.entries.find((e) => e.dir && e.name === 'analysis')?.path || file
-    await io(p.id, 'saveNote', { file: folder, remote, name, text: draft })
-    write(false)
-    edit('')
-    reload()
+    await run('save', async () => {
+      const name = 'analysis-' + new Date().toISOString().replace(/[.:]/g, '-') + '.md'
+      const parent = await io(p.id, 'list', { file: rootFile, remote: rootRemote })
+      if (!alive.current) return
+      const folder = parent.entries.find((e) => e.dir && e.name === 'analysis')?.path || rootFile
+      await io(p.id, 'saveNote', { file: folder, remote: rootRemote, name, text: draft })
+      if (!alive.current) return
+      write(false)
+      edit('')
+      reload()
+    })
+  }
+  async function plotItem(x) {
+    await run('plot:' + x.path, async () => {
+      const text = await io(p.id, 'text', { file: x.path, remote: x.remote })
+      if (!alive.current) return
+      plot({
+        name: x.name,
+        text,
+        taskId: task.id,
+        source: x.sourcePath || x.path,
+      })
+    })
+  }
+  async function importItem(x) {
+    await run('import:' + x.path, async () => {
+      const result = await io(p.id, 'results', {
+        file: x.path,
+        remote: x.remote,
+        taskId: task.id,
+      })
+      if (!alive.current) return
+      open('import', result)
+    })
+  }
+  async function readPlotConfig(x) {
+    await run('readPlot:' + x.path, async () => {
+      const saved = await flow(p.id, 'readPlot', { taskId: task.id, file: x.path })
+      if (!alive.current) return
+      const rows = Array.isArray(saved?.rows) ? saved.rows : []
+      if (!rows.length) {
+        setPendingConfig({
+          config: saved?.config ?? null,
+          source: saved?.source,
+          name: saved?.name,
+          file: x.path,
+        })
+        return
+      }
+      setPendingConfig(null)
+      plot({
+        name: saved?.name || x.name.replace(/\.plot\.json$/i, '') || 'figure',
+        rows,
+        config: saved?.config,
+        source: typeof saved?.source === 'string' ? saved.source : '',
+        taskId: task.id,
+      })
+    })
+  }
+  async function usePendingCsv(x) {
+    const saved = pendingConfig
+    if (!saved) return
+    await run('plot:' + x.path, async () => {
+      const text = await io(p.id, 'text', { file: x.path, remote: x.remote })
+      if (!alive.current) return
+      setPendingConfig(null)
+      plot({
+        name: x.name,
+        text,
+        config: saved.config || undefined,
+        taskId: task.id,
+        source: x.sourcePath || x.path,
+        redraw: true,
+      })
+    })
+  }
+  function openItem(x) {
+    if (/\.plot\.json$/i.test(x.name)) return readPlotConfig(x)
+    if (/\.(xlsx|pdf|svg)$/i.test(x.name)) {
+      const parent = x.path.slice(0, x.path.length - x.name.length)
+      files({ ...task, path: parent, remote: x.remote })
+      return
+    }
+    open('file', {
+      ...x,
+      path: x.path,
+      remote: x.remote,
+      taskId: task.id,
+      sourcePath: x.sourcePath || x.path,
+    })
+  }
+  async function checkRemote() {
+    if (busyRef.current) return
+    busyRef.current = 'checkRemote'
+    setPending('checkRemote')
+    setActionError('')
+    try {
+      const info = await flow(p.id, 'checkRemote', { taskId: task.id })
+      if (!alive.current) return
+      setRemote(info)
+      toast('已检查远程结果')
+    } catch (e) {
+      if (alive.current) setActionError(e?.message || String(e))
+    } finally {
+      busyRef.current = ''
+      if (alive.current) setPending('')
+    }
+  }
+  async function manualSync() {
+    if (busyRef.current) return
+    busyRef.current = 'sync'
+    setPending('sync')
+    setActionError('')
+    try {
+      const result = await flow(p.id, 'sync', { taskId: task.id })
+      if (!alive.current) return
+      toast('已同步 ' + (result?.copied?.length || 0) + ' 个文件到本地镜像')
+      reload()
+    } catch (e) {
+      if (alive.current) setActionError(e?.message || String(e))
+    } finally {
+      busyRef.current = ''
+      if (alive.current) setPending('')
+    }
+  }
+  async function saveSyncMinutes() {
+    if (busyRef.current) return
+    const raw = String(syncMin).trim()
+    let minutes
+    if (raw === '') minutes = 0
+    else if (/^\d+$/.test(raw)) minutes = Number(raw)
+    else minutes = NaN
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes > 35791) {
+      setSyncTip('同步间隔须为 0（停用）或 1–35791 的整数')
+      return
+    }
+    setSyncTip('')
+    busyRef.current = 'minutes'
+    setPending('minutes')
+    setActionError('')
+    try {
+      await change(
+        'tasks',
+        p.tasks.map((t) => (t.id === task.id ? { ...t, syncMinutes: minutes } : t)),
+      )
+      if (alive.current) toast('已保存定时同步设置')
+    } catch (e) {
+      if (alive.current) setActionError(e?.message || String(e))
+    } finally {
+      busyRef.current = ''
+      if (alive.current) setPending('')
+    }
   }
   return (
     <section className="box stack taskdetail">
@@ -335,19 +529,22 @@ function TaskDetail({ task, summary, error, reload }) {
         </h2>
         <div className="row wrap">
           <Button icon={RefreshCw} title="重新读取" onClick={reload} />
-          <Button icon={FolderOpen} onClick={() => files(task)}>
+          <Button
+            icon={FolderOpen}
+            onClick={() => files({ ...task, path: rootFile, remote: rootRemote })}
+          >
             文件与终端
           </Button>
           <Button onClick={() => analyze(task.id)}>结果分析</Button>
           <Button
-            onClick={async () => {
-              const csv = items.find((x) => /\.(csv|tsv)$/i.test(x.name))
-              if (!csv) return toast('还没有可绘制的 CSV')
-              plot({
-                name: csv.name,
-                text: await io(p.id, 'text', { file: csv.path, remote }),
-                taskId: task.id,
-              })
+            disabled={!!pending}
+            onClick={() => {
+              if (!csvFiles.length) return toast('还没有可绘制的 CSV')
+              if (csvFiles.length > 1) {
+                view('results')
+                return toast('有多份 CSV，请在数据页选择要绘制的文件')
+              }
+              plotItem(csvFiles[0])
             }}
           >
             科研绘图
@@ -362,11 +559,13 @@ function TaskDetail({ task, summary, error, reload }) {
       <button
         className="textleft link"
         onClick={() =>
-          remote ? files(task) : io(p.id, 'show', { file }).then((msg) => msg && toast(msg))
+          rootRemote
+            ? files({ ...task, path: rootFile, remote: rootRemote })
+            : io(p.id, 'show', { file: rootFile }).then((msg) => msg && toast(msg))
         }
       >
-        {remote}
-        {file} <ArrowUpRight size={13} />
+        {rootRemote}
+        {rootFile} <ArrowUpRight size={13} />
       </button>
       {plan && (
         <button className="textleft" onClick={() => open('plan', plan)}>
@@ -374,9 +573,55 @@ function TaskDetail({ task, summary, error, reload }) {
         </button>
       )}
       {error && <div className="error">{error}</div>}
+      {actionError && <div className="error">{actionError}</div>}
+      {remote && (
+        <div className="box stack">
+          <b>{offline ? '当前显示：离线镜像' : '当前显示：远端目录'}</b>
+          <small>
+            {offline
+              ? 'SSH 未连接，正在读取本地镜像' + (task.mirror ? ' ' + task.mirror : '')
+              : remote + ' · ' + file}
+          </small>
+          {task.lastSync && (
+            <small>
+              最近一次同步 {task.lastSync}
+              {Number.isFinite(task.lastSyncFiles) ? ' · 新写入 ' + task.lastSyncFiles + ' 个文件' : ''}
+            </small>
+          )}
+          {task.syncError && (
+            <div className="error">
+              同步失败：{task.syncError}
+              <Button disabled={!!pending} onClick={manualSync}>
+                重试同步
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
       {!!stale.length && (
         <div className="error">
           源文件已更新，请重新导入：{stale.map((f) => f.name).join('、')}
+        </div>
+      )}
+      {pendingConfig && (
+        <div className="box stack">
+          <b>旧版绘图配置未保存数据</b>
+          <small>请明确选择用于重绘的 CSV 来源，不会自动使用第一个文件。</small>
+          <div className="row wrap">
+            {csvFiles.map((x) => (
+              <Button
+                key={x.path + '|' + (x.remote || '')}
+                disabled={!!pending}
+                onClick={() => usePendingCsv(x)}
+              >
+                选择 {x.relative || x.name} 重绘
+              </Button>
+            ))}
+            {!csvFiles.length && <small>当前任务没有可用于重绘的 CSV 文件。</small>}
+            <Button disabled={!!pending} onClick={() => setPendingConfig(null)}>
+              取消
+            </Button>
+          </div>
         </div>
       )}
       {remote && (
@@ -389,20 +634,15 @@ function TaskDetail({ task, summary, error, reload }) {
           </small>
           <div className="row wrap">
             <Button
-              onClick={async () => {
-                setRemote(await flow(p.id, 'checkRemote', { taskId: task.id }))
-                toast('已检查远程结果')
-              }}
+              disabled={!!pending}
+              onClick={checkRemote}
             >
               检查远程结果
             </Button>
             <Button
               tone="primary"
-              onClick={async () => {
-                const result = await flow(p.id, 'sync', { taskId: task.id })
-                toast('已同步 ' + result.copied.length + ' 个文件到本地镜像')
-                reload()
-              }}
+              disabled={!!pending}
+              onClick={manualSync}
             >
               手动同步
             </Button>
@@ -410,21 +650,18 @@ function TaskDetail({ task, summary, error, reload }) {
               style={{ width: 88 }}
               value={syncMin}
               placeholder="分钟"
+              disabled={!!pending}
               onChange={(e) => setSync(e.target.value)}
             />
             <Button
-              onClick={() =>
-                change(
-                  'tasks',
-                  p.tasks.map((t) =>
-                    t.id === task.id ? { ...t, syncMinutes: Number(syncMin) || 0 } : t,
-                  ),
-                )
-              }
+              disabled={!!pending}
+              onClick={saveSyncMinutes}
             >
               定时同步
             </Button>
           </div>
+          {pending === 'sync' && <small>正在同步…</small>}
+          {syncTip && <div className="error">{syncTip}</div>}
           {remoteInfo && (
             <small>
               远程数据 {remoteInfo.results} · 日志 {remoteInfo.logs} · 图 {remoteInfo.figures} · 报告{' '}
@@ -440,7 +677,7 @@ function TaskDetail({ task, summary, error, reload }) {
               items={[
                 ['task', '任务说明'],
                 ['scripts', '脚本 ' + scripts.length],
-                ['results', '数据 ' + summary.results],
+                ['results', '数据 ' + dataFiles.length],
                 ['logs', '日志 ' + logs.length],
                 ['figures', '图表 ' + figures.length],
                 ['analysis', '分析 ' + reports.length],
@@ -512,49 +749,27 @@ function TaskDetail({ task, summary, error, reload }) {
                   .map((x) => (
                     <div className="row wrap" key={x.path + '-act'}>
                       <Button
-                        onClick={async () =>
-                          open('import', await io(p.id, 'results', { file: x.path, remote, taskId: task.id }))
-                        }
+                        disabled={!!pending}
+                        onClick={() => importItem(x)}
                       >
-                        导入 {x.name} 到分析
+                        导入 {list.filter((f) => f.name === x.name).length > 1 ? x.relative || x.name : x.name} 到分析
                       </Button>
                       <Button
-                        onClick={async () =>
-                          plot({
-                            name: x.name,
-                            text: await io(p.id, 'text', { file: x.path, remote }),
-                            taskId: task.id,
-                          })
-                        }
+                        disabled={!!pending}
+                        onClick={() => plotItem(x)}
                       >
-                        绘制 {x.name}
+                        绘制 {list.filter((f) => f.name === x.name).length > 1 ? x.relative || x.name : x.name}
                       </Button>
                     </div>
                   ))}
               {list.map((x) => (
                 <button
                   className="projectline"
-                  key={x.path}
-                  onClick={async () => {
-                    if (/\.plot\.json$/i.test(x.name)) {
-                      const config = JSON.parse(await io(p.id, 'text', { file: x.path, remote }))
-                      const csv = items.find((f) => /\.(csv|tsv)$/i.test(f.name))
-                      if (!csv) return toast('缺少可重新绘制的 CSV')
-                      plot({
-                        name: csv.name,
-                        text: await io(p.id, 'text', { file: csv.path, remote }),
-                        taskId: task.id,
-                        config: config.config || config,
-                      })
-                      return
-                    }
-                    if (/\.(xlsx|pdf|svg)$/i.test(x.name))
-                      files({ ...task, path: x.path.slice(0, x.path.lastIndexOf(x.name)) })
-                    else open('file', { ...x, remote, taskId: task.id })
-                  }}
+                  key={x.path + '|' + (x.remote || '')}
+                  onClick={() => openItem(x)}
                 >
                   <FileText size={15} />
-                  {x.path.slice(file.length + 1)}
+                  {x.relative || x.path.slice(file.length + 1)}
                 </button>
               ))}
             </>
@@ -738,30 +953,27 @@ export function Discover() {
   )
 }
 export function Tasks() {
-  const { p, open, jobs, watchSeq } = useApp()
+  const { p, open, jobs, watchSeq, taskId, focusTask } = useApp()
   const tasks = p.tasks || []
-  const [selected, select] = useState('')
   const [filter, set] = useState('all')
   const [index, update] = useState({})
   const [revision, refresh] = useState(0)
+  const scanSeq = useRef(0)
   useEffect(() => {
     let cancel = false
+    const seq = ++scanSeq.current
     async function scan() {
       for (const t of tasks) {
-        if (cancel) return
+        if (cancel || seq !== scanSeq.current) return
         let value
         try {
-          value = { summary: await io(p.id, 'inspect', { file: t.path, remote: t.remote }) }
+          const summary = await flow(p.id, 'inspectTask', { taskId: t.id })
+          value = { summary, offline: !!summary?.offline }
         } catch (e) {
-          if (t.mirror) {
-            try {
-              value = { summary: await io(p.id, 'inspect', { file: t.mirror, remote: '' }) }
-            } catch (err) {
-              value = { error: err.message }
-            }
-          } else value = { error: e.message }
+          value = { error: e?.message || String(e) }
         }
-        if (!cancel) update((prev) => ({ ...prev, [t.id]: value }))
+        if (cancel || seq !== scanSeq.current) return
+        update((prev) => ({ ...prev, [t.id]: value }))
       }
     }
     scan()
@@ -770,8 +982,16 @@ export function Tasks() {
     }
   }, [revision, watchSeq, p.updated, JSON.stringify(tasks.map((t) => t.id))])
   const statusOf = (t) => taskStatus(t, index[t.id]?.summary, jobs)
+  const dataCount = (s) => {
+    if (!s) return null
+    if (Array.isArray(s.items))
+      return s.items.filter(
+        (x) => /\.(csv|tsv|jsonl?|xlsx)$/i.test(x.name) && !/\.plot\.json$/i.test(x.name),
+      ).length
+    return s.results
+  }
   const visible = tasks.filter((t) => filter === 'all' || statusOf(t) === filter)
-  const task = visible.find((t) => t.id === selected) || visible[0]
+  const task = tasks.find((t) => t.id === taskId) || visible.find((t) => t.id === taskId) || visible[0]
   return (
     <>
       <Head
@@ -802,7 +1022,7 @@ export function Tasks() {
           onClick={() =>
             open('newtask', {
               select: (id) => {
-                select(id)
+                focusTask(id)
                 set('all')
               },
             })
@@ -830,16 +1050,18 @@ export function Tasks() {
               <button
                 className={'noteitem ' + (t.id === task?.id ? 'selected' : '')}
                 key={t.id}
-                onClick={() => select(t.id)}
+                onClick={() => focusTask(t.id)}
               >
                 <b>{t.title}</b>
                 <small>
                   {t.remote ? 'SSH' : '本机'} · {TASK_STATUSES[statusOf(t)]} ·{' '}
                   {index[t.id]?.error
                     ? '目录离线'
-                    : s
-                      ? s.results + ' 个数据文件'
-                      : '读取中…'}
+                    : index[t.id]?.offline || s?.offline
+                      ? '离线镜像' + (s ? ' · ' + dataCount(s) + ' 个数据文件' : '')
+                      : s
+                        ? dataCount(s) + ' 个数据文件'
+                        : '读取中…'}
                 </small>
               </button>
             )
@@ -849,7 +1071,9 @@ export function Tasks() {
           <TaskDetail
             key={task.id}
             task={task}
-            {...index[task.id]}
+            summary={index[task.id]?.summary}
+            offline={index[task.id]?.offline}
+            error={index[task.id]?.error}
             reload={() => refresh(revision + 1)}
           />
         ) : (

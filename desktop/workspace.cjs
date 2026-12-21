@@ -2,15 +2,55 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { promisify } = require('node:util')
 const { createHash, randomUUID } = require('node:crypto')
-const { Client } = require('ssh2')
 const { StringDecoder } = require('node:string_decoder')
-const { parseRuns } = require('./domain.mjs')
 
 const run = (obj, method, ...args) => promisify(obj[method]).call(obj, ...args)
 const sessions = new Map()
 const hash = (b) => createHash('sha256').update(b).digest('base64').replace(/=+$/, '')
 const validName = (name) => name && !/[\\/\0\r\n]/.test(name) && !['.', '..'].includes(name)
 const label = (s) => s.username + '@' + s.host + ':' + s.port
+const isPlotConfig = (name) => /\.plot\.json$/i.test(String(name || ''))
+const isResult = (name) =>
+  /\.(csv|tsv|jsonl?|xlsx)$/i.test(String(name || '')) && !isPlotConfig(name)
+const IMPORT_LIMIT = 12 * 1024 * 1024
+const mirrorResultSource = (task, file) => {
+  if (!task) return file
+  const mirror = require('./mirror.cjs')
+  if (typeof mirror.resultSource !== 'function') return file
+  const mapped = mirror.resultSource(task, file)
+  return typeof mapped === 'string' ? mapped : file
+}
+const inside = (root, file) => {
+  if (typeof root !== 'string' || !root || typeof file !== 'string' || !file) return false
+  const norm = (value) => {
+    const resolved = path.resolve(value)
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  const back = path.relative(norm(root), norm(file))
+  return Boolean(back) && !back.startsWith('..') && !path.isAbsolute(back)
+}
+const remoteRelative = (root, file) => {
+  if (typeof root !== 'string' || !root.startsWith('/')) return ''
+  if (typeof file !== 'string' || !file.startsWith('/')) return ''
+  const rel = path.posix.relative(path.posix.normalize(root), path.posix.normalize(file))
+  if (!rel || rel.startsWith('..') || path.posix.isAbsolute(rel)) return ''
+  return rel
+}
+const mirrorStored = (task, relative) => {
+  if (!task || !task.mirror || !relative) return ''
+  if (Array.isArray(task.mirrorFiles)) {
+    const entry = task.mirrorFiles.find((item) => item && item.relative === relative)
+    if (entry) {
+      if (typeof entry.stored !== 'string' || !entry.stored || entry.stored.includes('\0')) return ''
+      const parts = entry.stored.split('/')
+      if (!parts.every((part) => part && part !== '.' && part !== '..')) return ''
+      return path.join(task.mirror, ...parts)
+    }
+  }
+  const parts = relative.split('/')
+  if (!parts.every((part) => part && part !== '.' && part !== '..')) return ''
+  return path.join(task.mirror, ...parts)
+}
 function stop(id) {
   const old = sessions.get(id)
   if (old) {
@@ -19,6 +59,7 @@ function stop(id) {
   }
 }
 async function connect(opts, store, verify, notify) {
+  const { Client } = require('ssh2')
   const { id, host, username, password, identity, passphrase } = opts
   const port = Number(opts.port)
   if (!host || !username || !Number.isInteger(port) || port < 1 || port > 65535)
@@ -125,6 +166,33 @@ function access(remote, id) {
   return { io, call, list, read, paths }
 }
 
+async function summarizeItems(items, read) {
+  const list = Array.isArray(items) ? items : []
+  const spec =
+    list.find((f) => /^(task|plan|任务|任务说明)\.md$/i.test(f.name)) ||
+    list.find((f) => /^readme\.md$/i.test(f.name))
+  const task = spec ? await read(spec.path, 1024 * 1024) : ''
+  const status = task.match(/^(?:status|状态)\s*[:：]\s*(.+)$/im)?.[1]?.trim()
+  const checks = [...task.matchAll(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/gm)]
+  const done = checks.filter((x) => x[1] !== ' ').length
+  const finished = status
+    ? /^(done|completed|已完成|完成)$/i.test(status)
+    : checks.length > 0 && done === checks.length
+  return {
+    items: list,
+    task,
+    status,
+    finished,
+    done,
+    total: checks.length,
+    results: list.filter((f) => isResult(f.name)).length,
+    scripts: list.filter((f) => /\.py$/i.test(f.name)).map((f) => f.path),
+    logs: list.filter((f) => /\.(log|txt|out|err)$/i.test(f.name)).length,
+    figures: list.filter((f) => /\.(png|pdf|svg)$/i.test(f.name)).length,
+    reports: list.filter((f) => /\.md$/i.test(f.name) && !/^(task|plan|任务说明|readme)\.md$/i.test(f.name))
+      .length,
+  }
+}
 async function inspect(root, remote, id) {
   const { list, read } = access(remote, id)
   const items = []
@@ -140,30 +208,7 @@ async function inspect(root, remote, id) {
     }
   }
   await visit(root, 0)
-  const spec =
-    items.find((f) => /^(task|plan|任务|任务说明)\.md$/i.test(f.name)) ||
-    items.find((f) => /^readme\.md$/i.test(f.name))
-  const task = spec ? await read(spec.path, 1024 * 1024) : ''
-  const status = task.match(/^(?:status|状态)\s*[:：]\s*(.+)$/im)?.[1]?.trim()
-  const checks = [...task.matchAll(/^\s*[-*]\s+\[([ xX])\]\s+(.+)$/gm)]
-  const done = checks.filter((x) => x[1] !== ' ').length
-  const finished = status
-    ? /^(done|completed|已完成|完成)$/i.test(status)
-    : checks.length > 0 && done === checks.length
-  return {
-    items,
-    task,
-    status,
-    finished,
-    done,
-    total: checks.length,
-    results: items.filter((f) => /\.(csv|tsv|jsonl?|xlsx)$/i.test(f.name)).length,
-    scripts: items.filter((f) => /\.py$/i.test(f.name)).map((f) => f.path),
-    logs: items.filter((f) => /\.(log|txt|out|err)$/i.test(f.name)).length,
-    figures: items.filter((f) => /\.(png|pdf|svg)$/i.test(f.name)).length,
-    reports: items.filter((f) => /\.md$/i.test(f.name) && !/^(task|plan|任务说明|readme)\.md$/i.test(f.name))
-      .length,
-  }
+  return summarizeItems(items, read)
 }
 async function workspace(data, { store, dialog, win, shell }) {
   const { id, op, remote, file } = data
@@ -204,6 +249,63 @@ async function workspace(data, { store, dialog, win, shell }) {
     session?.channel?.setWindow(data.rows, data.cols, 0, 0)
     return
   }
+  if (op === 'results') {
+    if (typeof file !== 'string' || !file.trim()) throw Error('文件路径无效')
+    if (isPlotConfig(path.basename(file)) || isPlotConfig(path.posix.basename(file)))
+      throw Error('绘图配置文件不是实验结果')
+    let task = null
+    if (data.taskId && store) {
+      try {
+        task = (store.get(id).tasks || []).find((item) => item && item.id === data.taskId) || null
+      } catch {}
+    }
+    let logical = file
+    if (task && (task.mirror || (Array.isArray(task.mirrorFiles) && task.mirrorFiles.length))) {
+      try {
+        logical = mirrorResultSource(task, file)
+      } catch (e) {
+        if (e && e.code !== 'MODULE_NOT_FOUND') throw e
+      }
+    }
+    let localFile = ''
+    if (task && task.mirror) {
+      if (inside(task.mirror, file)) localFile = file
+      else if (task.remote) {
+        const rel = remoteRelative(task.path, file)
+        if (rel) {
+          const candidate = mirrorStored(task, rel)
+          if (candidate && (await fs.stat(candidate).catch(() => null))?.isFile()) localFile = candidate
+        }
+      }
+    }
+    const actual = localFile || file
+    const effectiveRemote = localFile
+      ? ''
+      : typeof remote === 'string'
+        ? remote
+        : task && task.remote
+          ? task.remote
+          : ''
+    const useRemote = Boolean(effectiveRemote)
+    const { call, paths } = access(useRemote ? effectiveRemote : '', id)
+    const info = await call('stat', actual)
+    if (!info.isFile()) throw Error('请选择结果文件')
+    if (Number(info.size) > IMPORT_LIMIT) throw Error('文件过大，请下载后打开')
+    const raw = await call('readFile', actual)
+    const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+    const text = bytes.toString('utf8').replace(/^\uFEFF/, '')
+    const sourceHash = createHash('sha256').update(bytes).digest('hex')
+    const { parseRuns } = require('./domain.mjs')
+    const importedAt = new Date().toISOString()
+    return parseRuns(text, paths.basename(actual)).map((r) => ({
+      ...r,
+      source: (useRemote ? effectiveRemote : '') + logical,
+      sourcePath: logical,
+      sourceHash,
+      importedAt,
+      taskId: r.taskId ?? data.taskId,
+    }))
+  }
   const { list, read, call, paths, io } = access(remote, id)
   switch (op) {
     case 'list':
@@ -218,18 +320,24 @@ async function workspace(data, { store, dialog, win, shell }) {
       const found = []
       const seen = new Set()
       let skipped = 0
+      let budget = 400
       const reasonOf = (entries) => {
         const task = entries.find((x) => /^(task|任务|任务说明|plan)\.md$/i.test(x.name))
         const script = entries.find((x) => /\.py$/i.test(x.name) && !x.dir)
         const artifacts = entries.filter(
           (x) =>
-            /\.(csv|tsv|jsonl|xlsx)$/i.test(x.name) ||
+            (!isPlotConfig(x.name) && /\.(csv|tsv|jsonl|xlsx)$/i.test(x.name)) ||
             (x.dir && /^(results?|analysis|outputs?|figures?|logs?|实验结果)$/i.test(x.name)),
         )
         if (task || artifacts.length || script) return task?.name || artifacts[0]?.name || script.name
         return ''
       }
       const consider = async (dir) => {
+        if (budget <= 0) {
+          skipped++
+          return null
+        }
+        budget--
         try {
           const { entries } = await list(dir.path)
           const reason = reasonOf(entries)
@@ -247,12 +355,16 @@ async function workspace(data, { store, dialog, win, shell }) {
         }
       }
       for (const dir of dirs.slice(0, 400)) {
+        if (budget <= 0) break
         const result = await consider(dir)
         if (result === true || result == null) continue
         const children = result.filter((f) => f.dir && !skip.test(f.name)).slice(0, 400)
-        for (const child of children) await consider(child)
+        for (const child of children) {
+          if (budget <= 0) break
+          await consider(child)
+        }
       }
-      return { found, skipped: skipped + Math.max(0, dirs.length - 400) }
+      return { found, skipped: skipped + Math.max(0, budget <= 0 ? 0 : dirs.length - 400) }
     }
     case 'picture': {
       const ext = paths.extname(file).slice(1).toLowerCase()
@@ -279,18 +391,6 @@ async function workspace(data, { store, dialog, win, shell }) {
       )
         throw Error('该格式请使用传输箭头下载后查看')
       return read(file)
-    }
-    case 'results': {
-      const text = await read(file)
-      const sourceHash = createHash('sha256').update(text).digest('hex')
-      return parseRuns(text, paths.basename(file)).map((r) => ({
-        ...r,
-        source: (remote || '') + file,
-        sourcePath: file,
-        sourceHash,
-        importedAt: new Date().toISOString(),
-        taskId: data.taskId,
-      }))
     }
     case 'create': {
       const name = data.title.trim()
@@ -345,4 +445,4 @@ async function workspace(data, { store, dialog, win, shell }) {
       throw Error('无效文件操作')
   }
 }
-module.exports = { workspace, connect, stop, access, inspect, sessions }
+module.exports = { workspace, connect, stop, access, inspect, summarizeItems, sessions }

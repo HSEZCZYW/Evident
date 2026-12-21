@@ -36,6 +36,7 @@ import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workben
 import { version } from '../package.json'
 import { ClaimEditor } from './Claims'
 import { Results, Import, Trace, RunInfo, Assistant } from './Results'
+import { AssistantPanel } from './Assistant'
 import { Experiments, Launch, JobDetails } from './Experiments'
 import { PlanEdit, Library, PaperEdit, Manuscript } from './Research'
 import { PlanHub, Tasks, NewTask, Discover } from './Notes'
@@ -419,7 +420,9 @@ function App() {
   const [target, setTarget] = useState()
   const [incoming, setIncoming] = useState()
   const [taskId, setTaskId] = useState('')
+  const [taskTabs, setTaskTabs] = useState({})
   const [watchSeq, bumpWatch] = useState(0)
+  const [assistantOpen, setAssistantOpen] = useState(false)
   const timer = useRef()
   const selected = useRef()
   const close = () => {
@@ -428,6 +431,10 @@ function App() {
   }
   function open(name, data) {
     error('')
+    if (name === 'assistant') {
+      setAssistantOpen(true)
+      return
+    }
     setModal({ name, data })
   }
   function go(id) {
@@ -469,6 +476,7 @@ function App() {
       }
     })
     function shortcut(e) {
+      if (e.key === 'Escape') setAssistantOpen(false)
       if (e.ctrlKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         open('search')
@@ -527,14 +535,21 @@ function App() {
         },
         taskId,
         watchSeq,
+        taskTab: taskTabs[taskId] || 'task',
+        setTaskTab: (tab) => setTaskTabs((prev) => ({ ...prev, [taskId]: tab || 'task' })),
         focusTask: (id) => setTaskId(id || ''),
         openTask: (id, page = 'tasks') => {
           setTaskId(id || '')
           go(page)
         },
-        plot: (data) => {
-          setIncoming({ ...data, taskId: data.taskId || taskId })
-          if (data.taskId) setTaskId(data.taskId)
+        plot: (data = {}) => {
+          const source =
+            typeof data.source === 'string'
+              ? data.source
+              : data.source == null
+                ? ''
+                : String(data.source)
+          setIncoming({ ...data, taskId: data.taskId || '', source })
           go('plot')
         },
         analyze: (id) => {
@@ -592,20 +607,25 @@ function App() {
               <ProjectPane page={page} nav={nav} toggle={togglePanel} resize={setWidth} />
             )}
             {page !== 'files' && <OpenPages page={page} nav={nav} items={pages} remove={closePage} />}
-            <div className="research-view">
-              {openedIDE && (
-                <Suspense fallback={<div className="inner">正在载入编辑器…</div>}>
-                  <IDE key={p.id} target={target} active={page === 'files'} />
-                </Suspense>
-              )}
-              {page !== 'plot' && page !== 'files' && (
-                <div className="inner" key={page + p.id}>
-                  <Page target={target} />
+            <div className={'research-shell' + (assistantOpen && page !== 'files' ? ' with-assistant' : '')}>
+              <div className="research-view">
+                {openedIDE && (
+                  <Suspense fallback={<div className="inner">正在载入编辑器…</div>}>
+                    <IDE key={p.id} target={target} active={page === 'files'} />
+                  </Suspense>
+                )}
+                {page !== 'plot' && page !== 'files' && (
+                  <div className="inner" key={page + p.id}>
+                    <Page target={target} />
+                  </div>
+                )}
+                <div className="inner" hidden={page !== 'plot'} key={'plot:' + p.id}>
+                  <Plot incoming={incoming} />
                 </div>
-              )}
-              <div className="inner" hidden={page !== 'plot'} key={'plot:' + p.id}>
-                <Plot incoming={incoming} />
               </div>
+              {assistantOpen && page !== 'files' && (
+                <AssistantPanel onClose={() => setAssistantOpen(false)} />
+              )}
             </div>
             {page !== 'files' && <WorkbenchStatus title={title} />}
           </main>

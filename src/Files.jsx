@@ -25,7 +25,8 @@ export function FileView({ data }) {
   const { open, p, plot } = useApp()
   const [text, set] = useState(null)
   const [error, fail] = useState('')
-  const { name, path: file, remote, taskId } = data
+  const { name, path: file, remote, taskId, sourcePath, source: origin } = data
+  const source = String(sourcePath ?? origin ?? file ?? '')
   const picture = /\.(png|jpe?g|webp)$/i.test(name)
   useEffect(() => {
     io(p.id, picture ? 'picture' : 'text', { file, remote })
@@ -51,7 +52,11 @@ export function FileView({ data }) {
           <>
             <div className="row wrap">
               {tabular && (
-                <Button icon={ChartColumn} tone="primary" onClick={() => plot({ name, text, taskId })}>
+                <Button
+                  icon={ChartColumn}
+                  tone="primary"
+                  onClick={() => plot({ name, text, taskId, source })}
+                >
                   送到绘图平台
                 </Button>
               )}

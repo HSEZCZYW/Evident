@@ -41,26 +41,34 @@ import {
   checks,
   fingerprint,
   exportRuns,
+  prepareImport,
+  scopedRuns,
+  tableRunIds,
+  taskStatus,
+  TASK_STATUSES,
 } from '../desktop/domain.mjs'
 import { compareSeeds, figure, ablation, analysisReport } from '../desktop/comparison.mjs'
-import { taskStatus, TASK_STATUSES } from '../desktop/domain.mjs'
 import Papa from 'papaparse'
 
 const colors = ['#77a8fe', '#83c995', '#efa56e', '#e6c363', '#bd98f4', '#56bec4']
 const dot = (i) => <i className="marker" style={{ background: colors[i % colors.length] }} />
 function useTable() {
   const { runs, dataset, taskId } = useApp()
-  const scoped = taskId ? runs.filter((r) => r.taskId === taskId) : runs
+  const scoped = scopedRuns(runs, taskId)
   const names = unique(scoped.map((r) => r.dataset))
   const name = names.includes(dataset) ? dataset : names[0]
   const table = useMemo(() => summarize(scoped, name), [scoped, name])
   return { names, table, scoped }
 }
 export function Import({ data }) {
-  const { runs, change, go, toast, select, p, taskId } = useApp()
+  const { runs, change, go, toast, select, p, taskId, focusTask } = useApp()
   const [batch, set] = useState(data || [])
-  const [bind, setBind] = useState(data?.[0]?.taskId || taskId || '')
-  const tagged = batch.map((x) => ({ ...x, taskId: x.taskId || bind }))
+  const [bind, setBind] = useState('auto')
+  const current = taskId || ''
+  const defaults =
+    bind === 'auto' ? batch.map((r) => ({ ...r, taskId: r.taskId ?? current })) : batch
+  const prepared = prepareImport(defaults, bind === 'auto' ? null : bind, runs)
+  const tagged = prepared.tagged
   const keys = new Set(runs.map(key))
   const overlaps = tagged.filter((x) => keys.has(key(x))).length
   const sample =
@@ -101,14 +109,28 @@ export function Import({ data }) {
             <Field label="关联实验任务">
               <Select
                 value={bind}
-                items={[['', '不关联任务'], ...(p.tasks || []).map((t) => [t.id, t.title])]}
+                items={[
+                  [
+                    'auto',
+                    current
+                      ? '默认（已有任务保留，其余关联当前任务）'
+                      : '默认（已有任务保留，其余保持未关联）',
+                  ],
+                  ['', '全部不关联任务'],
+                  ...(p.tasks || []).map((t) => [t.id, '全部关联到：' + t.title]),
+                ]}
                 onChange={(e) => setBind(e.target.value)}
               />
             </Field>
             <p>
-              统计按任务、数据集、方法和种子区分。相同组合的最新记录参与统计。此次将更新 {overlaps}{' '}
-              条，历史记录保留在实验中心。
+              统计按任务、数据集、方法和种子区分，多任务同键合法。默认保留记录自带的任务，普通无任务记录归入当前任务，也可显式解绑或更换任务。相同组合的最新记录参与统计。
+              此次将更新 {overlaps} 条，历史记录保留在实验中心。
             </p>
+            {prepared.conflict && (
+              <p className="error">
+                重新绑定任务后存在重复的“任务 + 数据集 + 方法 + 种子”组合，已阻止导入。请调整关联任务或先在实验中心处理原记录。
+              </p>
+            )}
             <div className="scroll">
               <table>
                 <thead>
@@ -136,10 +158,12 @@ export function Import({ data }) {
       </div>
       <Submit
         label="确认导入"
-        disabled={!batch.length}
+        disabled={!batch.length || prepared.conflict}
         onClick={async () => {
-          await change('append', tagged)
-          select(tagged[0].dataset)
+          if (prepared.conflict) return
+          await change('append', prepared.tagged)
+          select(prepared.tagged[0].dataset)
+          focusTask(prepared.focus)
           go('results')
           toast('已导入 ' + batch.length + ' 条实验记录')
         }}
@@ -205,21 +229,25 @@ function Comparison({ rows, metric, minimize }) {
   )
 }
 export function Results() {
-  const { p, runs, open, select, change, go, toast, plot, task, taskId, focusTask } = useApp()
+  const { p, runs, open, select, change, go, toast, plot, task, taskId, jobs, focusTask } = useApp()
   const { names, table, scoped } = useTable()
   const { metrics, rows, dataset } = table
   const [chosen, pick] = useState('')
+  const [chosenBaseline, pickBaseline] = useState('')
   const [precision, setDigits] = useState(3)
   const metric = metrics.includes(chosen) ? chosen : metrics[0]
   const dir = (m) => p.directions[m] ?? lower(m)
+  const ablationNames = rows.filter((r) => r.cells[metric]).map((r) => r.method)
+  const baseline = ablationNames.includes(chosenBaseline) ? chosenBaseline : ablationNames[0]
   const tex = latex(table, p.directions, precision)
   async function insert() {
     const snapshot = item({
+      taskId: taskId || task?.id || '',
       dataset,
       tex,
       precision,
       fingerprint: fingerprint(table, p.directions),
-      runIds: runs.filter((r) => r.dataset === dataset).map((r) => r.id),
+      runIds: tableRunIds(table),
     })
     await change('document', {
       snapshots: [...p.snapshots, snapshot],
@@ -238,7 +266,11 @@ export function Results() {
       <Head
         title="结果分析"
         subtitle={
-          p.example ? '合成数据 · 每个种子同时决定样本生成与算法初始化' : '按数据集和方法汇总有效记录'
+          p.example
+            ? '合成数据 · 每个种子同时决定样本生成与算法初始化'
+            : task
+              ? '当前任务 · 按数据集和方法汇总有效记录'
+              : '全项目总览 · 按方法描述性汇总全部任务与未关联记录'
         }
       >
         <Button icon={FileUp} onClick={() => open('import')}>
@@ -248,13 +280,26 @@ export function Results() {
           <Button
             icon={ChartColumn}
             onClick={() => {
-              const data = scoped
-                .filter((r) => r.dataset === dataset)
-                .map((r) => ({ seed: r.seed, method: r.method, ...r.metrics }))
+              const records = scoped.filter((r) => r.dataset === dataset)
+              const data = records.map((r) => ({ seed: r.seed, method: r.method, ...r.metrics }))
+              const origins = unique(
+                records
+                  .map((r) => [r.sourcePath || r.source, r.sourceHash].filter(Boolean).join(' · '))
+                  .filter(Boolean),
+              )
+              const ids = records.map((r) => r.id).filter(Boolean)
+              const source = [
+                taskId ? 'taskId=' + taskId : '全项目',
+                origins.length ? 'sources=' + origins.join(' ; ') : '',
+                ids.length ? 'records=' + ids.join(',') : '',
+              ]
+                .filter(Boolean)
+                .join(' | ')
               plot({
                 name: dataset + '.csv',
                 text: Papa.unparse(data, { columns: ['seed', 'method', ...metrics] }),
-                taskId,
+                taskId: taskId || '',
+                source,
               })
             }}
           >
@@ -267,17 +312,39 @@ export function Results() {
           </Button>
         )}
       </Head>
-      {task && (
-        <div className="box between wrap" style={{ marginBottom: 16 }}>
-          <span>
-            当前实验 · {task.title} · {TASK_STATUSES[taskStatus(task, null, [])]}
-          </span>
+      <div className="box between wrap" style={{ marginBottom: 16 }}>
+        <span>
+          {task
+            ? '当前实验 · ' +
+              task.title +
+              ' · ' +
+              TASK_STATUSES[taskStatus(task, null, jobs || [])] +
+              ' · ' +
+              scoped.length +
+              ' 条有效记录'
+            : taskId
+              ? '当前任务 · ' + taskId + ' · ' + scoped.length + ' 条有效记录'
+              : '全项目总览 · 描述性汇总全部任务与未关联记录（同一方法跨任务合并） · ' +
+                scoped.length +
+                ' 条有效记录'}
+        </span>
+        {(task || taskId) && (
           <div className="row">
-            <Button onClick={() => go('tasks')}>返回任务</Button>
+            {task && <Button onClick={() => go('tasks')}>返回任务</Button>}
             <Button onClick={() => focusTask('')}>查看全部记录</Button>
           </div>
-        </div>
-      )}
+        )}
+        <small>
+          来源文件：
+          {[
+            ...new Set(
+              scoped
+                .map((r) => r.sourcePath || r.source)
+                .filter(Boolean),
+            ),
+          ].join('、') || '尚未记录'}
+        </small>
+      </div>
       {!rows.length ? (
         <div className="box">
           <Empty
@@ -450,7 +517,14 @@ export function Results() {
             </small>
           </section>
           <Comparison rows={rows} metric={metric} minimize={dir(metric)} />
-          <Ablation rows={rows} table={table} metric={metric} minimize={dir(metric)} />
+          <Ablation
+            rows={rows}
+            table={table}
+            metric={metric}
+            minimize={dir(metric)}
+            baseline={baseline}
+            onBaseline={pickBaseline}
+          />
           <section className="box stack">
             <div className="between wrap">
               <h2>分析报告</h2>
@@ -461,11 +535,7 @@ export function Results() {
                     table,
                     directions: p.directions,
                     task,
-                    source: scoped
-                      .filter((r) => r.dataset === dataset)
-                      .map((r) => r.source)
-                      .filter(Boolean)[0],
-                    ablationRows: ablation(table, metric, rows[0]?.method, dir(metric)),
+                    ablationRows: baseline ? ablation(table, metric, baseline, dir(metric)) : [],
                   })
                   if (task) {
                     const file = await invoke('flow', {
@@ -491,24 +561,26 @@ export function Results() {
   )
 }
 
-function Ablation({ table, metric, minimize, rows }) {
+function Ablation({ table, metric, minimize, rows, baseline, onBaseline }) {
   const names = rows.filter((r) => r.cells[metric]).map((r) => r.method)
-  const [baseline, set] = useState(names[0])
   if (names.length < 2) return null
   const base = names.includes(baseline) ? baseline : names[0]
   const items = ablation(table, metric, base, minimize)
   return (
     <section className="box stack">
       <div className="between wrap">
-        <h2>消融实验 · {metric}</h2>
-        <Select items={names} value={base} onChange={(e) => set(e.target.value)} />
+        <h2>
+          消融实验 · {metric}（基线：{base}）
+        </h2>
+        <Select items={names} value={base} onChange={(e) => onBaseline(e.target.value)} />
       </div>
       <div className="scroll">
         <table>
           <thead>
             <tr>
               <th>方法</th>
-              <th>均值差</th>
+              <th>全记录均值差</th>
+              <th>配对平均差</th>
               <th>配对</th>
               <th>胜/平/负</th>
               <th>p</th>
@@ -519,6 +591,7 @@ function Ablation({ table, metric, minimize, rows }) {
               <tr key={row.method}>
                 <td>{row.method}</td>
                 <td>{row.delta.toFixed(5)}</td>
+                <td>{row.difference == null ? '—' : row.difference.toFixed(5)}</td>
                 <td>{row.count}</td>
                 <td>
                   {row.wins}/{row.ties}/{row.losses}
@@ -529,7 +602,10 @@ function Ablation({ table, metric, minimize, rows }) {
           </tbody>
         </table>
       </div>
-      <small>相对基线 {base}。正差值表示该方法均值更高，请结合指标方向解读。</small>
+      <small>
+        基线 {base} · 指标方向：{minimize ? '越低越好（↓）' : '越高越好（↑）'}
+        。全记录均值差 = 该方法全部有效记录均值 − 基线均值；配对平均差 = 同任务、同数据集、同字符串种子的共同种子配对（该方法 − 基线）均值，正差值表示该方法数值更高。
+      </small>
     </section>
   )
 }

@@ -56,7 +56,7 @@ async function advise({ config, columns, instruction, image }) {
   }
   return next
 }
-async function render({ config, rows, format, dest, raw }, win) {
+async function render({ config, rows, format, raw }, win) {
   const preview = format === 'preview'
   if (!['preview', 'png', 'svg', 'pdf'].includes(format)) throw Error('不支持此格式')
   const worker = app.isPackaged
@@ -84,25 +84,8 @@ async function render({ config, rows, format, dest, raw }, win) {
   })
   if (preview) return 'data:image/png;base64,' + bytes.toString('base64')
   if (raw) return bytes.toString('base64')
-  if (dest) {
-    const target = uniquePath(dest)
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, bytes)
-    return target
-  }
   const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'figure.' + format })
   if (filePath) fs.writeFileSync(filePath, bytes)
   return Boolean(filePath)
-}
-function uniquePath(file) {
-  if (!fs.existsSync(file)) return file
-  const parsed = path.parse(file)
-  let i = 2
-  let next = path.join(parsed.dir, parsed.name + '-' + i + parsed.ext)
-  while (fs.existsSync(next)) {
-    i++
-    next = path.join(parsed.dir, parsed.name + '-' + i + parsed.ext)
-  }
-  return next
 }
 module.exports = { advise, render, secret, saveKey, hasKey }

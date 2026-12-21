@@ -2,7 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, net, nativeTheme } = r
 const path = require('node:path')
 const fs = require('node:fs')
 const { execFile } = require('node:child_process')
-const { Store, record } = require('./store.cjs')
+const { Store, record, sha } = require('./store.cjs')
 const { Queue } = require('./queue.cjs')
 const { parseRuns } = require('./domain.mjs')
 const { methods, datasets } = require('../bench/clustering.cjs')
@@ -10,7 +10,7 @@ const { workspace, access, sessions, stop } = require('./workspace.cjs')
 const { runner, disposeRunners } = require('./runner.cjs')
 const { desk } = require('./desk.cjs')
 const { sync } = require('./sync.cjs')
-const { flow, watchProject, disposeFlow } = require('./flow.cjs')
+const { flow, watchProject, scheduleSync, stopProject, disposeFlow } = require('./flow.cjs')
 const zotero = require('./zotero.cjs')
 const studio = require('./studio.cjs')
 const approvedScripts = new Set()
@@ -28,6 +28,12 @@ function readText(file, limit = 30) {
   if (fs.statSync(file).size > limit * 1024 * 1024) throw Error('文件超过 ' + limit + ' MB')
   return fs.readFileSync(file, 'utf8')
 }
+function readBytes(file, limit = 30) {
+  const stat = fs.statSync(file)
+  if (!stat.isFile()) throw Error('请选择文件')
+  if (stat.size > limit * 1024 * 1024) throw Error('文件超过 ' + limit + ' MB')
+  return fs.readFileSync(file)
+}
 async function saveFile(name, text) {
   const { filePath } = await dialog.showSaveDialog(win, {
     defaultPath: path.basename(name).replace(/[<>:"|?*]/g, '_'),
@@ -36,10 +42,24 @@ async function saveFile(name, text) {
   fs.writeFileSync(filePath, text, 'utf8')
   return true
 }
+let activeId = ''
+function activate(id) {
+  if (!id) return
+  if (activeId && activeId !== id) {
+    try {
+      stopProject(activeId)
+    } catch {}
+  }
+  activeId = id
+  try {
+    flow({ id, op: 'watch' }, { store, win }).catch(() => {})
+  } catch {}
+}
 function state(id) {
   const list = store.list()
   id = id || store.pref('current') || list[0].id
   store.pref('current', id)
+  activate(id)
   return {
     list,
     project: store.get(id),
@@ -137,11 +157,31 @@ async function handle(action, data) {
       return state(store.create(data.name, data.example).id)
     case 'change':
       store.change(id, data)
-      if (['tasks', 'watchRoots'].includes(data.field)) watchProject(store, id, win)
+      if (['tasks', 'watchRoots', 'autoRoots'].includes(data.field)) {
+        if (data.field === 'autoRoots') flow({ id, op: 'watch' }, { store, win }).catch(() => {})
+        else {
+          watchProject(store, id, win)
+          scheduleSync(store, id, win)
+        }
+      }
       return state(id)
     case 'import': {
       const file = await openFile(['csv', 'tsv', 'json', 'jsonl'], '实验数据')
-      if (file) return parseRuns(readText(file), path.basename(file))
+      if (file) {
+        if (/\.plot\.json$/i.test(path.basename(file))) throw Error('绘图配置文件不是实验结果')
+        const raw = readBytes(file, 30)
+        const text = raw.toString('utf8').replace(/^\uFEFF/, '')
+        const sourceHash = sha(raw)
+        const importedAt = new Date().toISOString()
+        return parseRuns(text, path.basename(file)).map((r) => ({
+          ...r,
+          source: file,
+          sourcePath: file,
+          sourceHash,
+          importedAt,
+          taskId: r.taskId ?? data.taskId,
+        }))
+      }
       break
     }
     case 'export':
@@ -329,6 +369,8 @@ function launch() {
     }
   })
   win.loadFile(path.join(__dirname, '../dist/index.html'))
+  const initial = store.pref('current') || store.list()[0]?.id
+  if (initial) activate(initial)
   win.once('closed', () => {
     disposeRunners()
     disposeFlow()
