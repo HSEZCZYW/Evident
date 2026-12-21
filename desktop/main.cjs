@@ -13,6 +13,7 @@ const { sync } = require('./sync.cjs')
 const { flow, watchProject, scheduleSync, stopProject, disposeFlow } = require('./flow.cjs')
 const zotero = require('./zotero.cjs')
 const studio = require('./studio.cjs')
+const agent = require('./agent/index.cjs')
 const approvedScripts = new Set()
 let win, store, queue
 if (process.env.EVIDENT_TEST_DIR) app.setPath('userData', process.env.EVIDENT_TEST_DIR)
@@ -281,6 +282,14 @@ async function handle(action, data) {
     }
     case 'doi':
       return shell.openExternal('https://doi.org/' + encodeURI(data.doi))
+    case 'agent':
+      return agent.handle(data, {
+        store,
+        win,
+        userData: app.getPath('userData'),
+        studio,
+        fetchImpl: (url, opts) => net.fetch(url, opts),
+      })
     case 'assist': {
       const result = await request('https://api.deepseek.com/chat/completions', {
         method: 'POST',
@@ -323,6 +332,7 @@ function launch() {
   nativeTheme.themeSource = 'dark'
   Menu.setApplicationMenu(null)
   store = new Store(path.join(app.getPath('userData'), 'research.sqlite'))
+  agent.attach(store)
   queue = new Queue(store, (id) => {
     if (!win.isDestroyed()) win.webContents.send('update', id)
   })

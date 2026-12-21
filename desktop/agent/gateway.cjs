@@ -1,0 +1,232 @@
+'use strict'
+
+const { redact } = require('./secrets.cjs')
+
+const DEFAULTS = {
+  provider: 'deepseek',
+  baseUrl: 'https://api.deepseek.com',
+  model: 'deepseek-flash',
+  temperature: 0.2,
+  maxTokens: 1600,
+  stream: true,
+  timeoutMs: 60000,
+}
+
+const inflight = new Map()
+
+function normalizeSettings(input = {}) {
+  const provider = ['deepseek', 'openai', 'custom', 'ollama', 'mock'].includes(input.provider)
+    ? input.provider
+    : DEFAULTS.provider
+  const timeoutMs = Number(input.timeoutMs)
+  const maxTokens = Number(input.maxTokens)
+  const temperature = Number(input.temperature)
+  return {
+    provider,
+    baseUrl: String(input.baseUrl || defaultBaseUrl(provider)).replace(/\/+$/, ''),
+    model: String(input.model || defaultModel(provider)).trim() || defaultModel(provider),
+    temperature: Number.isFinite(temperature) ? Math.min(2, Math.max(0, temperature)) : DEFAULTS.temperature,
+    maxTokens: Number.isInteger(maxTokens) && maxTokens > 0 ? Math.min(32000, maxTokens) : DEFAULTS.maxTokens,
+    stream: input.stream !== false,
+    timeoutMs: Number.isInteger(timeoutMs) && timeoutMs >= 1000 ? Math.min(180000, timeoutMs) : DEFAULTS.timeoutMs,
+  }
+}
+
+function defaultBaseUrl(provider) {
+  if (provider === 'openai') return 'https://api.openai.com/v1'
+  if (provider === 'ollama') return 'http://127.0.0.1:11434/v1'
+  if (provider === 'mock') return 'mock://local'
+  return DEFAULTS.baseUrl
+}
+
+function defaultModel(provider) {
+  if (provider === 'openai') return 'gpt-4o-mini'
+  if (provider === 'ollama') return 'llama3.1'
+  if (provider === 'mock') return 'mock-research'
+  return DEFAULTS.model
+}
+
+function endpoint(settings) {
+  if (settings.provider === 'deepseek') return settings.baseUrl + '/chat/completions'
+  if (settings.baseUrl.endsWith('/chat/completions')) return settings.baseUrl
+  return settings.baseUrl + '/chat/completions'
+}
+
+function parseSseChunk(buffer) {
+  const events = []
+  const parts = String(buffer || '').split(/\r?\n/)
+  const rest = parts.pop()
+  for (const line of parts) {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const data = trimmed.slice(5).trim()
+    if (!data) continue
+    if (data === '[DONE]') {
+      events.push({ done: true })
+      continue
+    }
+    try {
+      events.push({ json: JSON.parse(data) })
+    } catch {
+      events.push({ error: '无法解析模型流' })
+    }
+  }
+  return { events, rest }
+}
+
+function deltaFrom(json) {
+  const choice = json && json.choices && json.choices[0]
+  if (!choice) return ''
+  if (choice.delta && typeof choice.delta.content === 'string') return choice.delta.content
+  if (choice.message && typeof choice.message.content === 'string') return choice.message.content
+  return ''
+}
+
+function usageFrom(json) {
+  const usage = json && json.usage
+  if (!usage || typeof usage !== 'object') return null
+  const promptTokens = Number(usage.prompt_tokens ?? usage.promptTokens)
+  const completionTokens = Number(usage.completion_tokens ?? usage.completionTokens)
+  const totalTokens = Number(usage.total_tokens ?? usage.totalTokens)
+  if (![promptTokens, completionTokens, totalTokens].some(Number.isFinite)) return null
+  return {
+    promptTokens: Number.isFinite(promptTokens) ? promptTokens : 0,
+    completionTokens: Number.isFinite(completionTokens) ? completionTokens : 0,
+    totalTokens: Number.isFinite(totalTokens)
+      ? totalTokens
+      : (Number.isFinite(promptTokens) ? promptTokens : 0) + (Number.isFinite(completionTokens) ? completionTokens : 0),
+    estimated: false,
+  }
+}
+
+function estimateUsage(messages, answer) {
+  const prompt = messages.map((item) => item.content || '').join('\n')
+  const promptTokens = Math.max(1, Math.ceil(prompt.length / 4))
+  const completionTokens = Math.max(1, Math.ceil(String(answer || '').length / 4))
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    estimated: true,
+  }
+}
+
+async function readError(response) {
+  let detail = ''
+  try {
+    detail = redact(await response.text())
+  } catch {}
+  if (response.status === 429) return '模型服务繁忙或额度受限（429）'
+  if (response.status === 401 || response.status === 403) return '模型服务拒绝访问，请检查密钥和权限'
+  return '模型请求失败 ' + response.status + (detail ? '：' + detail.slice(0, 240) : '')
+}
+
+async function mockComplete({ messages, signal, onDelta, stream }) {
+  const last = [...messages].reverse().find((item) => item.role === 'user')
+  const text = '模拟模型已收到：' + String((last && last.content) || '').slice(0, 400)
+  if (!stream) {
+    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    return { text, usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false } }
+  }
+  let out = ''
+  for (const piece of text.match(/.{1,8}/g) || [text]) {
+    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    out += piece
+    if (onDelta) onDelta(piece, out)
+    await new Promise((resolve) => setTimeout(resolve, 8))
+  }
+  return { text: out, usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false } }
+}
+
+async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta }) {
+  const config = normalizeSettings(settings)
+  if (config.provider === 'mock') return mockComplete({ messages, signal, onDelta, stream: config.stream })
+  if (!apiKey && config.provider !== 'ollama') throw Error('请先在 SideChat 设置中保存该模型的 API Key')
+  const fetchFn = fetchImpl || globalThis.fetch
+  if (typeof fetchFn !== 'function') throw Error('当前环境无法发起模型请求')
+  const headers = { 'Content-Type': 'application/json' }
+  if (apiKey) headers.Authorization = 'Bearer ' + apiKey
+  const body = {
+    model: config.model,
+    temperature: config.temperature,
+    max_tokens: config.maxTokens,
+    stream: config.stream,
+    messages,
+  }
+  const response = await fetchFn(endpoint(config), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (!response.ok) throw Error(await readError(response))
+  if (!config.stream) {
+    const json = await response.json()
+    const text = deltaFrom(json) || (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || ''
+    return { text: String(text || ''), usage: usageFrom(json) || estimateUsage(messages, text) }
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const text = await response.text()
+    return { text, usage: estimateUsage(messages, text) }
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let rest = ''
+  let text = ''
+  let usage = null
+  while (true) {
+    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    const { done, value } = await reader.read()
+    if (done) break
+    const parsed = parseSseChunk(rest + decoder.decode(value, { stream: true }))
+    rest = parsed.rest
+    for (const event of parsed.events) {
+      if (event.done) continue
+      if (event.error) throw Error(event.error)
+      const piece = deltaFrom(event.json)
+      const nextUsage = usageFrom(event.json)
+      if (nextUsage) usage = nextUsage
+      if (piece) {
+        text += piece
+        if (onDelta) onDelta(piece, text)
+      }
+    }
+  }
+  return { text, usage: usage || estimateUsage(messages, text) }
+}
+
+function startRequest(requestId) {
+  if (!requestId) throw Error('请求编号无效')
+  if (inflight.has(requestId)) throw Error('请求编号冲突')
+  const controller = new AbortController()
+  inflight.set(requestId, controller)
+  return controller
+}
+
+function stopRequest(requestId) {
+  const controller = inflight.get(requestId)
+  if (!controller) return false
+  controller.abort()
+  inflight.delete(requestId)
+  return true
+}
+
+function finishRequest(requestId) {
+  inflight.delete(requestId)
+}
+
+function isActive(requestId) {
+  return inflight.has(requestId)
+}
+
+module.exports = {
+  DEFAULTS,
+  normalizeSettings,
+  parseSseChunk,
+  complete,
+  startRequest,
+  stopRequest,
+  finishRequest,
+  isActive,
+  estimateUsage,
+}

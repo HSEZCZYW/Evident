@@ -11,4 +11,9 @@ contextBridge.exposeInMainWorld('evident', {
     ipcRenderer.on('update', listener)
     return () => ipcRenderer.removeListener('update', listener)
   },
+  subscribeAgent: (fn) => {
+    const listener = (_, event) => fn(event)
+    ipcRenderer.on('agent', listener)
+    return () => ipcRenderer.removeListener('agent', listener)
+  },
 })

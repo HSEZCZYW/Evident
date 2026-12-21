@@ -36,7 +36,7 @@ import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workben
 import { version } from '../package.json'
 import { ClaimEditor } from './Claims'
 import { Results, Import, Trace, RunInfo, Assistant } from './Results'
-import { AssistantPanel } from './Assistant'
+import { SideChat } from './agent/SideChat'
 import { Experiments, Launch, JobDetails } from './Experiments'
 import { PlanEdit, Library, PaperEdit, Manuscript } from './Research'
 import { PlanHub, Tasks, NewTask, Discover } from './Notes'
@@ -423,6 +423,8 @@ function App() {
   const [taskTabs, setTaskTabs] = useState({})
   const [watchSeq, bumpWatch] = useState(0)
   const [assistantOpen, setAssistantOpen] = useState(false)
+  const [sidechatWidth, setSidechatWidth] = useState(400)
+  const [sidechatFocus, setSidechatFocus] = useState(0)
   const timer = useRef()
   const selected = useRef()
   const close = () => {
@@ -433,6 +435,9 @@ function App() {
     error('')
     if (name === 'assistant') {
       setAssistantOpen(true)
+      setSidechatFocus((n) => n + 1)
+      if (state?.project?.id)
+        invoke('agent', { id: state.project.id, op: 'savePanel', open: true, width: sidechatWidth }).catch(() => {})
       return
     }
     setModal({ name, data })
@@ -481,6 +486,13 @@ function App() {
         e.preventDefault()
         open('search')
       }
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault()
+        setAssistantOpen(true)
+        setSidechatFocus((n) => n + 1)
+        if (selected.current)
+          invoke('agent', { id: selected.current, op: 'savePanel', open: true }).catch(() => {})
+      }
     }
     function fail(e) {
       e.preventDefault()
@@ -496,6 +508,16 @@ function App() {
       window.removeEventListener('unhandledrejection', fail)
     }
   }, [])
+  useEffect(() => {
+    const id = state?.project?.id
+    if (!id) return
+    invoke('agent', { id, op: 'bootstrap' })
+      .then((boot) => {
+        if (boot?.panel?.width) setSidechatWidth(boot.panel.width)
+        if (boot?.panel?.open) setAssistantOpen(true)
+      })
+      .catch(() => {})
+  }, [state?.project?.id])
   if (!state) return <div className="loading">{notice || '正在打开研究空间…'}</div>
   const { project: p, jobs } = state
   const runs = activeRuns(p.runs)
@@ -560,10 +582,13 @@ function App() {
     >
       <div
         className={
-          'shell ' + (page === 'files' ? 'coding' : 'research') + (collapsed ? ' collapsed' : '')
+          'shell ' +
+          (page === 'files' ? 'coding' : 'research') +
+          (collapsed ? ' collapsed' : '') +
+          (assistantOpen ? ' with-sidechat' : '')
         }
         data-page={page}
-        style={{ '--panel-width': width + 'px' }}
+        style={{ '--panel-width': width + 'px', '--sidechat-width': sidechatWidth + 'px' }}
       >
         <aside aria-label="工具窗口">
           {nav.map(([id, n, Icon]) => (
@@ -607,7 +632,7 @@ function App() {
               <ProjectPane page={page} nav={nav} toggle={togglePanel} resize={setWidth} />
             )}
             {page !== 'files' && <OpenPages page={page} nav={nav} items={pages} remove={closePage} />}
-            <div className={'research-shell' + (assistantOpen && page !== 'files' ? ' with-assistant' : '')}>
+            <div className="research-shell">
               <div className="research-view">
                 {openedIDE && (
                   <Suspense fallback={<div className="inner">正在载入编辑器…</div>}>
@@ -623,12 +648,19 @@ function App() {
                   <Plot incoming={incoming} />
                 </div>
               </div>
-              {assistantOpen && page !== 'files' && (
-                <AssistantPanel onClose={() => setAssistantOpen(false)} />
-              )}
             </div>
             {page !== 'files' && <WorkbenchStatus title={title} />}
           </main>
+          <SideChat
+            open={assistantOpen}
+            width={sidechatWidth}
+            focusToken={sidechatFocus}
+            onWidth={setSidechatWidth}
+            onClose={() => {
+              setAssistantOpen(false)
+              invoke('agent', { id: p.id, op: 'savePanel', open: false, width: sidechatWidth }).catch(() => {})
+            }}
+          />
         </div>
       </div>
       {Dialog && <Dialog key={modal.name} data={modal.data} />}

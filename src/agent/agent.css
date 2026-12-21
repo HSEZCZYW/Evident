@@ -1,0 +1,137 @@
+.sidechat {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border-left: 1px solid var(--line, #3c3f41);
+  background: #2b2d30;
+  color: #dfe1e5;
+}
+.sidechat.hidden {
+  display: none;
+}
+.sidechat-resizer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+}
+.sidechat-head,
+.sidechat-actions,
+.sidechat-meta,
+.sidechat-msg-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sidechat-head {
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid #3c3f41;
+}
+.sidechat-head b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.sidechat-history,
+.sidechat-settings,
+.sidechat-checks,
+.sidechat-input,
+.sidechat-error {
+  padding: 8px 10px;
+  border-bottom: 1px solid #3c3f41;
+}
+.sidechat-history-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sidechat-history-item.on {
+  background: #393b40;
+}
+.sidechat-history input,
+.sidechat-settings input,
+.sidechat-settings select,
+.sidechat-input textarea,
+.sidechat-meta select {
+  width: 100%;
+}
+.sidechat-log {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sidechat-msg {
+  padding: 8px 9px;
+  background: #313438;
+  border: 1px solid #3c3f41;
+}
+.sidechat-msg.user {
+  background: #35383d;
+}
+.sidechat-msg p {
+  margin: 4px 0 0;
+  white-space: pre-wrap;
+}
+.sidechat-checks pre {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  color: #9196a1;
+  font: inherit;
+}
+.agent-markdown {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.agent-markdown pre,
+.agent-table {
+  overflow: auto;
+  max-width: 100%;
+}
+.agent-code {
+  position: relative;
+}
+.agent-code button {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+}
+.agent-table table {
+  border-collapse: collapse;
+}
+.agent-table th,
+.agent-table td {
+  border: 1px solid #4b4e54;
+  padding: 4px 6px;
+}
+.sidechat-input textarea {
+  resize: none;
+  min-height: 64px;
+  max-height: 180px;
+}
+.sidechat-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+.shell.with-sidechat {
+  grid-template-columns: 44px minmax(0, 1fr) var(--sidechat-width, 400px);
+}
+.shell.with-sidechat .top {
+  grid-area: 1/1/2/4;
+}
+.shell.with-sidechat .sidechat {
+  grid-area: 2/3/3/4;
+}
