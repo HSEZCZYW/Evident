@@ -67,6 +67,8 @@ function attachSessions(db) {
     CREATE INDEX IF NOT EXISTS agent_sessions_project ON agent_sessions(project, updated);
     CREATE INDEX IF NOT EXISTS agent_messages_session ON agent_messages(project, session, created);
   `)
+  const columns = db.prepare('PRAGMA table_info(agent_messages)').all()
+  if (!columns.some((column) => column.name === 'tools')) db.exec('ALTER TABLE agent_messages ADD COLUMN tools TEXT')
 }
 
 function rowSession(row) {
@@ -91,6 +93,7 @@ function rowMessage(row) {
     created: row.created,
     requestId: row.request_id || '',
     usage: parseJson(row.usage, null),
+    tools: parseJson(row.tools, []),
   }
 }
 
@@ -177,9 +180,10 @@ function appendMessage(db, projectId, sessionId, message) {
     created: message.created || new Date().toISOString(),
     request_id: typeof message.requestId === 'string' ? message.requestId : '',
     usage: cleanUsage(message.usage),
+    tools: Array.isArray(message.tools) ? message.tools : [],
   }
   db.prepare(
-    'INSERT INTO agent_messages(id, session, project, role, content, status, created, request_id, usage) VALUES (?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO agent_messages(id, session, project, role, content, status, created, request_id, usage, tools) VALUES (?,?,?,?,?,?,?,?,?,?)',
   ).run(
     row.id,
     row.session,
@@ -190,13 +194,20 @@ function appendMessage(db, projectId, sessionId, message) {
     row.created,
     row.request_id,
     row.usage ? JSON.stringify(row.usage) : null,
+    row.tools.length ? JSON.stringify(row.tools) : null,
   )
   db.prepare('UPDATE agent_sessions SET updated=? WHERE id=? AND project=?').run(
     new Date().toISOString(),
     sessionId,
     projectId,
   )
-  return stripSecrets(rowMessage({ ...row, usage: row.usage ? JSON.stringify(row.usage) : null }))
+  return stripSecrets(
+    rowMessage({
+      ...row,
+      usage: row.usage ? JSON.stringify(row.usage) : null,
+      tools: row.tools.length ? JSON.stringify(row.tools) : null,
+    }),
+  )
 }
 
 function updateMessage(db, projectId, sessionId, messageId, patch) {
@@ -210,11 +221,13 @@ function updateMessage(db, projectId, sessionId, messageId, patch) {
     content: patch && Object.hasOwn(patch, 'content') ? String(patch.content || '') : current.content,
     status: patch && STATUSES.has(patch.status) ? patch.status : current.status,
     usage: patch && Object.hasOwn(patch, 'usage') ? cleanUsage(patch.usage) : parseJson(current.usage, null),
+    tools: patch && Object.hasOwn(patch, 'tools') ? (Array.isArray(patch.tools) ? patch.tools : []) : parseJson(current.tools, []),
   }
-  db.prepare('UPDATE agent_messages SET content=?, status=?, usage=? WHERE id=? AND project=? AND session=?').run(
+  db.prepare('UPDATE agent_messages SET content=?, status=?, usage=?, tools=? WHERE id=? AND project=? AND session=?').run(
     next.content,
     next.status,
     next.usage ? JSON.stringify(next.usage) : null,
+    next.tools.length ? JSON.stringify(next.tools) : null,
     messageId,
     projectId,
     sessionId,

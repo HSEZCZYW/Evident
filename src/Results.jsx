@@ -352,6 +352,10 @@ export function Results() {
             title="导入结果或完成一次实验"
             detail="选择本地结果文件，或在实验中心运行脚本。"
           >
+            <Button icon={FileUp} tone="primary" onClick={() => open('import')}>
+              导入结果
+            </Button>
+            <Button onClick={() => go('tasks')}>关联实验任务</Button>
             <Button icon={FlaskConical} onClick={() => go('experiments')}>
               打开实验中心
             </Button>
@@ -374,8 +378,8 @@ export function Results() {
                 {rows.length} 种方法 · {metrics.length} 项指标
               </small>
             </div>
-            <Button icon={Sparkles} onClick={() => open('assistant')}>
-              检查结果
+            <Button icon={Sparkles} title="打开研究助手 (Ctrl+L)" onClick={() => open('assistant')}>
+              问研究助手
             </Button>
           </div>
           <section className="box">

@@ -1082,7 +1082,25 @@ export function Tasks() {
               icon={FolderOpen}
               title="关联一个实验目录"
               detail="自动读取任务说明、Markdown 分析和两层子目录中的数据。"
-            />
+            >
+              <Button
+                tone="primary"
+                icon={Plus}
+                onClick={() =>
+                  open('newtask', {
+                    select: (id) => {
+                      focusTask(id)
+                      set('all')
+                    },
+                  })
+                }
+              >
+                添加任务
+              </Button>
+              <Button icon={FolderOpen} onClick={() => open('discover')}>
+                扫描项目
+              </Button>
+            </Empty>
           </section>
         )}
       </div>

@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Settings2,
   Square,
+  Trash2,
   X,
 } from 'lucide-react'
 import { Button, Field, useApp, invoke } from '../ui'
@@ -24,9 +25,9 @@ const MODES = [
   ['agent', 'Agent'],
 ]
 const PLACEHOLDER = '规划、分析，/ 技能，@ 上下文'
-const FOLLOWUPS = ['分析当前实验结果', '解释配对差异', '检查缺失种子']
+const FOLLOWUPS = ['总结今日研究', '比较当前两种方法', '检查缺失种子']
 
-export function SideChat({ open, width, onClose, onWidth, focusToken }) {
+export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate }) {
   const { p, runs, dataset, task, taskId } = useApp()
   const scoped = scopedRuns(runs, taskId)
   const names = [...new Set(scoped.map((r) => r.dataset))]
@@ -57,6 +58,8 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [plusOpen, setPlusOpen] = useState(false)
   const [modeOpen, setModeOpen] = useState(false)
+  const [skills, setSkills] = useState([])
+  const [skill, setSkill] = useState('')
   const [settings, setSettings] = useState(null)
   const [error, setError] = useState('')
   const [mode, setMode] = useState('ask')
@@ -76,6 +79,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
   async function refresh(sessionId) {
     const boot = await invoke('agent', { id: p.id, op: 'bootstrap' })
     setSettings(boot.settings)
+    setSkills(boot.skills || [])
     setSessions(boot.sessions || [])
     const current = sessionId
       ? await invoke('agent', { id: p.id, op: 'getSession', sessionId })
@@ -113,6 +117,18 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
           }
         })
       }
+      if (event.type === 'tool') {
+        setSession((prev) => {
+          if (!prev || prev.id !== event.sessionId) return prev
+          return {
+            ...prev,
+            messages: prev.messages.map((item) =>
+              item.id === event.messageId ? { ...item, tools: event.tools || [] } : item,
+            ),
+          }
+        })
+      }
+      if (event.type === 'navigate' && onNavigate) onNavigate(event)
       if (event.type === 'done' || event.type === 'error' || event.type === 'cancelled') {
         setBusy(false)
         setRequestId('')
@@ -120,7 +136,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
         if (event.type === 'error') setError(event.error || '生成失败')
       }
     })
-  }, [p.id])
+  }, [p.id, onNavigate])
 
   useEffect(() => {
     if (stick && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
@@ -128,6 +144,25 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
 
   const filtered = useMemo(() => sessions, [sessions])
   const modeLabel = MODES.find(([id]) => id === mode)?.[1] || 'Ask'
+  const activeSkill = skills.find((item) => item.id === skill)
+  const slash = draft.match(/(?:^|\s)\/([^\s/\\]*)$/)
+  const slashQuery = slash ? slash[1].toLowerCase() : ''
+  const slashMatches = slash
+    ? skills.filter((item) =>
+        [item.title, item.id, ...(item.aliases || [])].some((alias) =>
+          String(alias).toLowerCase().includes(slashQuery),
+        ),
+      )
+    : []
+  const mention = draft.match(/(?:^|\s)@([^\s@]*)$/)
+  const mentionQuery = mention ? mention[1].toLowerCase() : ''
+  const mentionItems = mention
+    ? [
+        { token: '@当前实验', hint: '引用正在查看的任务' },
+        { token: '@实验结果', hint: '引用当前范围的均值' },
+        ...(p.tasks || []).map((item) => ({ token: '@' + item.title, hint: '实验任务' })),
+      ].filter((item) => item.token.slice(1).toLowerCase().includes(mentionQuery))
+    : []
 
   async function ensureSession() {
     if (session?.id) return session
@@ -148,14 +183,17 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
     try {
       const current = await ensureSession()
       if (replaceId) setEditing('')
-      await invoke('agent', {
+      const result = await invoke('agent', {
         id: p.id,
         op: 'send',
         sessionId: current.id,
         text: value,
         mode,
         context,
+        skill,
+        taskId,
       })
+      if (result?.skill) setSkill(result.skill)
       await refresh(current.id)
       await invoke('agent', { id: p.id, op: 'savePanel', open: true, sessionId: current.id, width })
     } catch (e) {
@@ -169,6 +207,35 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
   async function stop() {
     if (!requestId) return
     await invoke('agent', { id: p.id, op: 'stop', requestId })
+  }
+
+  function chooseSkill(id) {
+    setSkill(id)
+    setDraft((prev) => prev.replace(/(?:^|\s)\/[^\s/\\]*$/, '').trim())
+    setPlusOpen(false)
+    inputRef.current?.focus()
+  }
+
+  function chooseMention(token) {
+    setDraft((prev) =>
+      prev.replace(/(?:^|\s)@[^\s@]*$/, (chunk) => (/^\s/.test(chunk) ? chunk[0] : '') + token + ' '),
+    )
+    inputRef.current?.focus()
+  }
+
+  async function removeChat(id) {
+    if (!window.confirm('删除这个会话？')) return
+    const list = await invoke('agent', { id: p.id, op: 'removeSession', sessionId: id })
+    setSessions(list)
+    if (session?.id !== id) return
+    if (!list[0]) {
+      setSession(null)
+      return
+    }
+    const next = await invoke('agent', { id: p.id, op: 'getSession', sessionId: list[0].id })
+    setSession(next)
+    setMode(next.mode || 'ask')
+    await invoke('agent', { id: p.id, op: 'savePanel', sessionId: next.id, open: true })
   }
 
   function onDragStart(e) {
@@ -265,6 +332,9 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
                 }}
               >
                 <Pencil size={13} />
+              </button>
+              <button className="sidechat-icon" title="删除会话" onClick={() => removeChat(item.id)}>
+                <Trash2 size={13} />
               </button>
             </div>
           ))}
@@ -365,7 +435,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
           </div>
         )}
         {!messages.length && <p className="sidechat-empty">询问当前实验、解释结果，或先选择模型后发送。</p>}
-        {messages.map((item) => (
+        {messages.filter((item) => item.role === 'user' || item.role === 'assistant').map((item) => (
           <article key={item.id} className={'sidechat-msg ' + item.role}>
             {item.role === 'user' ? (
               <div className="sidechat-user-bubble">
@@ -385,6 +455,57 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
             ) : (
               <>
                 {item.status === 'streaming' && <div className="sidechat-status static">正在生成</div>}
+                {(item.tools || []).length > 0 && (
+                  <div className="sidechat-tools">
+                    {item.tools.map((tool) => (
+                      <div key={tool.id} className={'sidechat-tool ' + tool.status}>
+                        <b>{tool.title || tool.name}</b>
+                        <small>
+                          {tool.status === 'pending'
+                            ? tool.preview || '等待确认'
+                            : tool.status === 'denied'
+                              ? '已取消'
+                              : tool.status === 'error'
+                                ? String(tool.result || '失败')
+                                : '已完成'}
+                        </small>
+                        {tool.status === 'pending' && (
+                          <div className="sidechat-tool-actions">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke('agent', {
+                                  id: p.id,
+                                  op: 'confirmTool',
+                                  sessionId: session.id,
+                                  messageId: item.id,
+                                  toolId: tool.id,
+                                  taskId,
+                                }).then(() => refresh(session.id))
+                              }
+                            >
+                              确认
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                invoke('agent', {
+                                  id: p.id,
+                                  op: 'denyTool',
+                                  sessionId: session.id,
+                                  messageId: item.id,
+                                  toolId: tool.id,
+                                }).then(() => refresh(session.id))
+                              }
+                            >
+                              取消
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <MarkdownMessage text={item.content || (item.status === 'streaming' ? '正在生成…' : '')} />
                 {item.status === 'cancelled' && <small className="sidechat-note">已停止生成</small>}
                 {item.status === 'error' && <small className="error">{item.content || '生成失败'}</small>}
@@ -444,6 +565,40 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
         </div>
       )}
       <div className="sidechat-composer">
+        {activeSkill && (
+          <button className="sidechat-skill" type="button" title="移除技能" onClick={() => setSkill('')}>
+            {activeSkill.title}
+            <X size={12} />
+          </button>
+        )}
+        {mention && (
+          <div className="sidechat-menu sidechat-skill-menu" role="listbox" aria-label="上下文">
+            {mentionItems.length ? (
+              mentionItems.map((item) => (
+                <button key={item.token} type="button" onClick={() => chooseMention(item.token)}>
+                  <b>{item.token}</b>
+                  <small>{item.hint}</small>
+                </button>
+              ))
+            ) : (
+              <span>没有匹配的上下文</span>
+            )}
+          </div>
+        )}
+        {slash && (
+          <div className="sidechat-menu sidechat-skill-menu" role="listbox" aria-label="技能">
+            {slashMatches.length ? (
+              slashMatches.map((item) => (
+                <button key={item.id} type="button" onClick={() => chooseSkill(item.id)}>
+                  <b>{item.title}</b>
+                  <small>{item.description}</small>
+                </button>
+              ))
+            ) : (
+              <span>没有匹配的技能</span>
+            )}
+          </div>
+        )}
         <textarea
           ref={inputRef}
           rows={2}
@@ -455,7 +610,22 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
             e.target.style.height = Math.min(160, e.target.scrollHeight) + 'px'
           }}
           onKeyDown={(e) => {
+            if (e.key === 'Escape' && (slash || mention)) {
+              e.preventDefault()
+              setDraft((prev) => prev.replace(/(?:^|\s)(?:\/[^\s/\\]*|@[^\s@]*)$/, '').trim())
+              return
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
+              if (slash && slashMatches[0] && !draft.replace(/(?:^|\s)\/[^\s/\\]*$/, '').trim()) {
+                e.preventDefault()
+                chooseSkill(slashMatches[0].id)
+                return
+              }
+              if (mention && mentionItems[0] && !draft.replace(/(?:^|\s)@[^\s@]*$/, '').trim()) {
+                e.preventDefault()
+                chooseMention(mentionItems[0].token)
+                return
+              }
               e.preventDefault()
               send(draft, editing)
             }
@@ -488,6 +658,11 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
                 >
                   @实验结果
                 </button>
+                {skills.map((item) => (
+                  <button key={item.id} type="button" onClick={() => chooseSkill(item.id)}>
+                    {item.title}
+                  </button>
+                ))}
                 <button
                   type="button"
                   onClick={() => {

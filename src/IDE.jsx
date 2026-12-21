@@ -8,6 +8,7 @@ import {
   ChevronDown,
   FolderTree,
   Search,
+  Sparkles,
   Settings2,
   Ellipsis,
   Minus,
@@ -218,6 +219,7 @@ export default function IDE({ target, active }) {
             {icon('全项目搜索 (Ctrl+Shift+F)', Search, () => actions.current.search?.())}
             {icon('切换终端  Alt + F12', PanelBottom, () => hide(!hidden), !hidden)}
             {icon('专注模式  F11', focus ? Minimize : Maximize, () => full(!focus), focus)}
+            {icon('研究助手 (Ctrl+L)', Sparkles, () => open('assistant'))}
             {icon('项目设置', Settings2, () => open('settings'))}
             {icon('编辑工具栏', Ellipsis, () => toggleMore(!more), more)}
           </div>,

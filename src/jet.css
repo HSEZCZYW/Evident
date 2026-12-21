@@ -1,6 +1,6 @@
 /* Shared window and tool-window rail. */
 .shell {
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
   grid-template-rows: 44px minmax(0, 1fr);
   background: var(--chrome);
   font-family: 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
@@ -9,7 +9,7 @@
   display: contents;
 }
 .shell .top {
-  grid-area: 1/1/2/3;
+  grid-area: 1/1/2/4;
   background: var(--chrome);
   padding: 0;
   gap: 0;
@@ -78,7 +78,10 @@
   box-shadow: none;
 }
 .shell.coding.ide-zen {
-  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-columns: 0 minmax(0, 1fr) 44px;
+}
+.shell.coding.ide-zen.with-sidechat {
+  grid-template-columns: 0 minmax(0, 1fr) var(--sidechat-width, 400px) 44px;
 }
 .shell.coding.ide-zen > aside {
   visibility: hidden;

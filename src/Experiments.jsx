@@ -123,7 +123,18 @@ export function Experiments() {
             icon={FlaskConical}
             title={q ? '无匹配记录' : history ? '还没有实验记录' : '队列为空'}
             detail="可导入实验文件，或使用本地 Python 环境批量运行脚本。"
-          />
+          >
+            {!q && (
+              <>
+                <Button icon={Play} tone="primary" onClick={() => open('launch')}>
+                  启动实验
+                </Button>
+                <Button icon={FileUp} onClick={() => open('import')}>
+                  导入结果
+                </Button>
+              </>
+            )}
+          </Empty>
         ) : (
           <div className="scroll">
             <table>

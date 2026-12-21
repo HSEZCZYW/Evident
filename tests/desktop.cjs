@@ -123,8 +123,8 @@ const packaged = process.argv.includes('--packaged')
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1390, 910))
     await page.waitForTimeout(250)
     await snap('results')
-    await click('检查结果')
-    await by('本地检查').waitFor()
+    await click('问研究助手')
+    await page.getByText('本地检查').first().waitFor()
     await page.keyboard.press('Escape')
     assert.equal(
       await page.evaluate(() => document.querySelector('.top').getBoundingClientRect().top),

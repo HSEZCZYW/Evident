@@ -347,3 +347,51 @@ export function checks(table, directions) {
   }
   return notes
 }
+
+export function attention(project, runs = [], jobs = [], today = new Date().toISOString().slice(0, 10)) {
+  const items = []
+  for (const task of project?.tasks || []) {
+    if (!task?.syncError) continue
+    items.push({
+      kind: 'sync',
+      id: task.id,
+      title: (task.title || '实验任务') + ' 同步失败',
+      detail: String(task.syncError),
+      page: 'tasks',
+      taskId: task.id,
+    })
+  }
+  for (const job of jobs || []) {
+    if (job?.status !== 'failed') continue
+    items.push({
+      kind: 'job',
+      id: job.id,
+      title: (job.method || '实验') + ' 运行失败',
+      detail: job.error || [job.dataset, job.seed].filter(Boolean).join(' · '),
+      page: 'experiments',
+      taskId: job.taskId || '',
+    })
+  }
+  for (const plan of project?.plans || []) {
+    if (plan?.done || !/^\d{4}-\d{2}-\d{2}/.test(String(plan.due || ''))) continue
+    if (String(plan.due).slice(0, 10) >= today) continue
+    items.push({
+      kind: 'plan',
+      id: plan.id,
+      title: (plan.title || '研究计划') + ' 已过期',
+      detail: String(plan.due).slice(0, 10),
+      page: 'plans',
+    })
+  }
+  const unbound = (runs || []).filter((run) => run && !run.taskId && !run.excluded).length
+  if (unbound) {
+    items.push({
+      kind: 'unbound',
+      id: 'unbound',
+      title: unbound + ' 条有效记录未绑定任务',
+      detail: '未绑定的记录仍可查看，跨实验比较时需要任务编号。',
+      page: 'results',
+    })
+  }
+  return items.slice(0, 8)
+}

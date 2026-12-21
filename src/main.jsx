@@ -30,6 +30,8 @@ import {
   TerminalSquare,
   FolderKanban,
   ChartSpline,
+  Keyboard,
+  Copy,
 } from 'lucide-react'
 import { Context, useApp, Button, Field, Modal, Submit, Empty, invoke, date } from './ui'
 import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workbench'
@@ -44,7 +46,8 @@ import { Files, Login, FileView } from './Files'
 const IDE = lazy(() => import('./IDE'))
 import { Plot } from './Plot'
 import Table from './Table'
-import { activeRuns } from '../desktop/domain.mjs'
+import { activeRuns, attention } from '../desktop/domain.mjs'
+import { researchBrief } from '../desktop/brief.mjs'
 import '@fontsource-variable/inter'
 import './style.css'
 import './studio.css'
@@ -82,17 +85,59 @@ const dialogs = {
   launch: Launch,
   job: JobDetails,
   assistant: Assistant,
+  shortcuts: Shortcuts,
+}
+const SHORTCUTS = [
+  ['Ctrl+K', '搜索项目、任务、计划和文献'],
+  ['Ctrl+L', '打开或聚焦研究助手'],
+  ['Ctrl+/', '查看快捷键'],
+  ['Ctrl+Tab', '切换最近打开的研究页面'],
+  ['Alt+1', '显示或隐藏项目树'],
+  ['Ctrl+O', '在文件与终端中打开本机文件'],
+  ['Ctrl+S', '保存当前文件'],
+  ['Shift+F10', '运行当前 Python 文件'],
+  ['Alt+F12', '显示或收起终端'],
+  ['F11', '隐藏工作台左侧导航'],
+]
+function Shortcuts() {
+  return (
+    <Modal title="快捷键">
+      <div className="shortcut-list">
+        {SHORTCUTS.map(([keys, label]) => (
+          <div key={keys}>
+            <kbd>{keys}</kbd>
+            <span>{label}</span>
+          </div>
+        ))}
+      </div>
+    </Modal>
+  )
 }
 function Home() {
-  const { p, list, open, go, choose, call, runs, jobs } = useApp()
+  const { p, list, open, go, choose, call, runs, jobs, focusTask, toast } = useApp()
   const plans = p.plans.filter((x) => !x.done)
   const example = list.find((x) => x.example)
-  const active = jobs.filter((j) => ['running', 'pending'].includes(j.status)).length
+  const alerts = attention(p, runs, jobs)
+  const brief = researchBrief(p, runs, jobs)
+  function followBrief() {
+    if (brief.action === 'example') {
+      if (example) choose(example.id).then(() => go('results'))
+      else call('create', { name: '聚类方法比较', example: true }).then(() => go('results'))
+      return
+    }
+    if (brief.action === 'import') {
+      open('import')
+      return
+    }
+    if (brief.taskId) focusTask(brief.taskId)
+    go(brief.action)
+  }
   const quick = [
     [FileUp, '导入结果', 'CSV、JSON 或 TSV', () => open('import')],
     [FolderKanban, '实验任务', '任务、数据与分析', () => go('tasks')],
     [TerminalSquare, '连接服务器', 'SSH 终端与文件传输', () => go('files')],
     [ChartSpline, '科研绘图', 'CSV 与智能样式调整', () => go('plot')],
+    [Sparkles, '研究助手', '询问结果、打开页面、起草计划', () => open('assistant')],
   ]
   return (
     <div className="home">
@@ -102,17 +147,74 @@ function Home() {
           <h1 title={p.name}>{p.name}</h1>
           {p.example && <em>合成数据</em>}
           <div className="space" />
+          <Button tone="bare" icon={Keyboard} onClick={() => open('shortcuts')}>
+            快捷键
+          </Button>
           <Button icon={Plus} onClick={() => open('create')}>
             新建项目
           </Button>
-          <Button
-            icon={active ? Play : ArrowRight}
-            tone="primary"
-            onClick={() => go(active ? 'experiments' : runs.length ? 'results' : 'plans')}
-          >
-            {active ? '查看运行任务' : runs.length ? '查看分析结果' : '制定研究计划'}
+          <Button icon={brief.tone === 'running' ? Play : ArrowRight} tone="primary" onClick={followBrief}>
+            {brief.actionLabel}
           </Button>
         </div>
+        <section className="brief" aria-label="今日研究">
+          <p className="brief-kicker">{brief.kicker}</p>
+          <h2>{brief.title}</h2>
+          <p className="brief-detail">{brief.detail}</p>
+          {brief.sentence && (
+            <blockquote className="brief-sentence">
+              <p>{brief.sentence}</p>
+              <small>{brief.caveat}</small>
+              <Button
+                icon={Copy}
+                onClick={() => navigator.clipboard.writeText(brief.markdown).then(() => toast('已复制结论和排名'))}
+              >
+                复制给同事或论文笔记
+              </Button>
+            </blockquote>
+          )}
+          {!!brief.board.length && (
+            <ol className="brief-board">
+              {brief.board.map((row) => (
+                <li key={row.method} className={row.lead ? 'lead' : ''}>
+                  <b>
+                    {row.method}
+                    {row.lead ? ' · 领先' : ''}
+                  </b>
+                  <span className="brief-track" aria-hidden="true">
+                    <i style={{ width: row.width + '%' }} />
+                  </span>
+                  <span>
+                    {row.label}
+                    <small> n={row.n}</small>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </section>
+        <ol className="research-path" aria-label="研究路径">
+          {[
+            ['plans', '制定计划', p.plans.length > 0],
+            ['tasks', '关联任务', (p.tasks || []).length > 0],
+            ['experiments', '运行或导入', runs.length > 0 || jobs.length > 0],
+            ['results', '分析结果', runs.length > 0],
+            ['writing', '写入论文', Boolean(String(p.manuscript || '').trim())],
+          ].map(([id, label, done], index, steps) => {
+            const current = !done && steps.slice(0, index).every((step) => step[2])
+            return (
+              <li key={id}>
+                <button
+                  className={[done ? 'done' : '', current ? 'current' : ''].filter(Boolean).join(' ')}
+                  onClick={() => go(id)}
+                >
+                  <b>{index + 1}</b>
+                  {label}
+                </button>
+              </li>
+            )
+          })}
+        </ol>
         <div className="overview-stats">
           {[
             [LibraryBig, 'library', '篇文献', p.papers.length],
@@ -128,6 +230,32 @@ function Home() {
           ))}
         </div>
       </section>
+      {!!alerts.length && (
+        <section className="attention box">
+          <div className="between">
+            <h2>
+              需要处理 <em>{alerts.length}</em>
+            </h2>
+          </div>
+          {alerts.map((item) => (
+            <button
+              key={item.kind + item.id}
+              className="projectline"
+              onClick={() => {
+                if (item.taskId) focusTask(item.taskId)
+                if (item.kind === 'plan') open('plan', (p.plans || []).find((plan) => plan.id === item.id))
+                else go(item.page)
+              }}
+            >
+              <div className="grow">
+                <b>{item.title}</b>
+                {item.detail && <p>{item.detail}</p>}
+              </div>
+              <ChevronRight size={16} />
+            </button>
+          ))}
+        </section>
+      )}
       <div className="home-panes">
         <div className="quick">
           <h2>快速操作</h2>
@@ -333,12 +461,21 @@ function Settings() {
   )
 }
 function SearchAll() {
-  const { p, go, open, list, choose } = useApp()
+  const { p, go, open, list, choose, focusTask } = useApp()
   const [q, set] = useState('')
   const hits = [
     ...nav.map(([id, n, Icon]) => [n, '前往', () => go(id), Icon]),
     ...list.map((x) => [x.name, '项目', () => choose(x.id), FolderOpen]),
     ...p.plans.map((x) => [x.title, '计划', () => open('plan', x), ListChecks]),
+    ...(p.tasks || []).map((x) => [
+      x.title,
+      '任务',
+      () => {
+        focusTask(x.id)
+        go('tasks')
+      },
+      FolderKanban,
+    ]),
     ...p.papers.map((x) => [x.title, '文献', () => open('paper', x), BookOpen]),
     ...p.runs
       .slice()
@@ -356,7 +493,7 @@ function SearchAll() {
     <Modal title="快速查找">
       <input
         autoFocus
-        placeholder="搜索项目、计划、文献和实验…"
+        placeholder="搜索项目、任务、计划、文献和实验…"
         value={q}
         onChange={(e) => set(e.target.value)}
         onKeyDown={(e) => {
@@ -493,6 +630,12 @@ function App() {
         if (selected.current)
           invoke('agent', { id: selected.current, op: 'savePanel', open: true }).catch(() => {})
       }
+      const typing =
+        e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)
+      if (!typing && e.ctrlKey && !e.shiftKey && !e.altKey && e.key === '/') {
+        e.preventDefault()
+        open('shortcuts')
+      }
     }
     function fail(e) {
       e.preventDefault()
@@ -500,11 +643,11 @@ function App() {
       if (document.querySelector('dialog[open]')) error(message)
       else toast(message)
     }
-    window.addEventListener('keydown', shortcut)
+    window.addEventListener('keydown', shortcut, true)
     window.addEventListener('unhandledrejection', fail)
     return () => {
       unsubscribe()
-      window.removeEventListener('keydown', shortcut)
+      window.removeEventListener('keydown', shortcut, true)
       window.removeEventListener('unhandledrejection', fail)
     }
   }, [])
@@ -656,11 +799,37 @@ function App() {
             width={sidechatWidth}
             focusToken={sidechatFocus}
             onWidth={setSidechatWidth}
+            onNavigate={(target) => {
+              if (target?.taskId) setTaskId(target.taskId)
+              if (target?.page) go(target.page)
+            }}
             onClose={() => {
               setAssistantOpen(false)
               invoke('agent', { id: p.id, op: 'savePanel', open: false, width: sidechatWidth }).catch(() => {})
             }}
           />
+          <div className="side-rail" aria-label="右侧工具">
+            <button
+              className={'nav' + (assistantOpen ? ' active' : '')}
+              title="研究助手 (Ctrl+L)"
+              aria-label="研究助手"
+              aria-pressed={assistantOpen}
+              onClick={() => {
+                const next = !assistantOpen
+                setAssistantOpen(next)
+                if (next) setSidechatFocus((n) => n + 1)
+                invoke('agent', {
+                  id: p.id,
+                  op: 'savePanel',
+                  open: next,
+                  width: sidechatWidth,
+                }).catch(() => {})
+              }}
+            >
+              <Sparkles size={18} />
+              <span>研究助手</span>
+            </button>
+          </div>
         </div>
       </div>
       {Dialog && <Dialog key={modal.name} data={modal.data} />}

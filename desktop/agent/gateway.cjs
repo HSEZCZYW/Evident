@@ -82,6 +82,39 @@ function deltaFrom(json) {
   return ''
 }
 
+function toolCallsFrom(json) {
+  const choice = json && json.choices && json.choices[0]
+  const calls = (choice && choice.message && choice.message.tool_calls) || []
+  return calls
+    .map((call, index) => ({
+      id: String((call && call.id) || 'call_' + index),
+      name: String((call && call.function && call.function.name) || ''),
+      arguments: String((call && call.function && call.function.arguments) || ''),
+    }))
+    .filter((call) => call.name)
+}
+
+function mergeToolDelta(acc, deltas) {
+  for (const item of deltas || []) {
+    const index = Number.isInteger(item && item.index) ? item.index : 0
+    if (!acc[index]) acc[index] = { id: '', name: '', arguments: '' }
+    if (item.id) acc[index].id = item.id
+    if (item.function && item.function.name) acc[index].name += item.function.name
+    if (item.function && item.function.arguments) acc[index].arguments += item.function.arguments
+  }
+}
+
+function finishedToolCalls(acc) {
+  return acc
+    .filter(Boolean)
+    .map((call, index) => ({
+      id: call.id || 'call_' + index,
+      name: call.name,
+      arguments: call.arguments,
+    }))
+    .filter((call) => call.name)
+}
+
 function usageFrom(json) {
   const usage = json && json.usage
   if (!usage || typeof usage !== 'object') return null
@@ -122,8 +155,20 @@ async function readError(response) {
 }
 
 async function mockComplete({ messages, signal, onDelta, stream }) {
-  const last = [...messages].reverse().find((item) => item.role === 'user')
-  const asked = String((last && last.content) || '').slice(0, 400)
+  const lastUser = [...messages].reverse().find((item) => item.role === 'user')
+  const lastTool = [...messages].reverse().find((item) => item.role === 'tool')
+  const asked = String((lastUser && lastUser.content) || '').slice(0, 400)
+  const usage = { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false }
+  if (lastTool && messages.lastIndexOf(lastTool) > messages.lastIndexOf(lastUser)) {
+    const text = '已根据软件数据完成查询。'
+    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    return { text, usage, toolCalls: [] }
+  }
+  const toolCalls = mockToolCalls(asked)
+  if (toolCalls.length) {
+    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    return { text: '', usage, toolCalls }
+  }
   const text =
     '模拟模型已收到：' +
     asked +
@@ -132,7 +177,7 @@ async function mockComplete({ messages, signal, onDelta, stream }) {
       : '')
   if (!stream) {
     if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
-    return { text, usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false } }
+    return { text, usage, toolCalls: [] }
   }
   let out = ''
   for (const piece of text.match(/[\s\S]{1,8}/g) || [text]) {
@@ -141,10 +186,20 @@ async function mockComplete({ messages, signal, onDelta, stream }) {
     if (onDelta) onDelta(piece, out)
     await new Promise((resolve) => setTimeout(resolve, 8))
   }
-  return { text: out, usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false } }
+  return { text: out, usage, toolCalls: [] }
 }
 
-async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta }) {
+function mockToolCalls(asked) {
+  if (/列出任务|list_tasks/.test(asked)) return [{ id: 'call_list_tasks', name: 'list_tasks', arguments: '{}' }]
+  if (/今日研究|research_brief/.test(asked)) return [{ id: 'call_brief', name: 'research_brief', arguments: '{}' }]
+  if (/打开结果|open_page/.test(asked)) return [{ id: 'call_open_page', name: 'open_page', arguments: '{"page":"results"}' }]
+  if (/新建任务|create_task/.test(asked)) {
+    return [{ id: 'call_create_task', name: 'create_task', arguments: '{"title":"SideChat 任务","path":"C:/evident-missing-task"}' }]
+  }
+  return []
+}
+
+async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta, tools }) {
   const config = normalizeSettings(settings)
   if (config.provider === 'mock') return mockComplete({ messages, signal, onDelta, stream: config.stream })
   if (!apiKey && config.provider !== 'ollama') throw Error('请先在 SideChat 设置中保存该模型的 API Key')
@@ -159,6 +214,7 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
     stream: config.stream,
     messages,
   }
+  if (Array.isArray(tools) && tools.length) body.tools = tools
   const response = await fetchFn(endpoint(config), {
     method: 'POST',
     headers,
@@ -169,17 +225,22 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
   if (!config.stream) {
     const json = await response.json()
     const text = deltaFrom(json) || (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || ''
-    return { text: String(text || ''), usage: usageFrom(json) || estimateUsage(messages, text) }
+    return {
+      text: String(text || ''),
+      usage: usageFrom(json) || estimateUsage(messages, text),
+      toolCalls: toolCallsFrom(json),
+    }
   }
   if (!response.body || typeof response.body.getReader !== 'function') {
     const text = await response.text()
-    return { text, usage: estimateUsage(messages, text) }
+    return { text, usage: estimateUsage(messages, text), toolCalls: [] }
   }
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let rest = ''
   let text = ''
   let usage = null
+  const toolAcc = []
   while (true) {
     if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
     const { done, value } = await reader.read()
@@ -191,6 +252,8 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
       if (event.error) throw Error(event.error)
       const piece = deltaFrom(event.json)
       const nextUsage = usageFrom(event.json)
+      const choice = event.json && event.json.choices && event.json.choices[0]
+      if (choice && choice.delta && choice.delta.tool_calls) mergeToolDelta(toolAcc, choice.delta.tool_calls)
       if (nextUsage) usage = nextUsage
       if (piece) {
         text += piece
@@ -198,7 +261,7 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
       }
     }
   }
-  return { text, usage: usage || estimateUsage(messages, text) }
+  return { text, usage: usage || estimateUsage(messages, text), toolCalls: finishedToolCalls(toolAcc) }
 }
 
 function startRequest(requestId) {
@@ -229,6 +292,7 @@ module.exports = {
   DEFAULTS,
   normalizeSettings,
   parseSseChunk,
+  toolCallsFrom,
   complete,
   startRequest,
   stopRequest,

@@ -685,4 +685,5 @@ module.exports = {
   writeFresh,
   staleImports,
   fingerprintResults,
+  saveReport,
 }
