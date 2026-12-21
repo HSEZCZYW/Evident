@@ -1,10 +1,12 @@
 # Evident 科研工作台
 
-Evident 是 Windows x64 本地科研工作台，集成文件编辑与 SSH/SFTP、实验任务、结果分析、科研绘图、文献、研究日志和论文工具。当前 `feature/v0.6-sidechat` 开发分支为 0.6.0。
+Evident 是 Windows x64 本地科研工作台，集成文件编辑与 SSH/SFTP、实验任务、结果分析、科研绘图、文献、研究日志和论文工具。当前 0.6.0 研究助手开发版位于 [feature/v0.6-sidechat](https://github.com/HSEZCZYW/Evident/tree/feature/v0.6-sidechat)，默认分支 `main` 仍保留 0.4.0。如果通过 GitHub 下载 ZIP，请先切换到 0.6.0 分支。
 
 ## 安装与换机
 
-已构建的安装包可直接安装。自行从源码启动时，先安装 Git 和 Node.js 24（开发验证环境），在 Windows PowerShell 中执行。
+### 从源码启动（Windows x64）
+
+先安装 Git 和 Node.js 24（开发验证环境）。在 Windows PowerShell 中执行以下命令，确保下载包含 SideChat 的版本。首次安装需要网络连接以下载 npm 依赖和 Electron。
 
 ```powershell
 git clone -b feature/v0.6-sidechat https://github.com/HSEZCZYW/Evident.git
@@ -13,7 +15,34 @@ npm.cmd ci
 npm.cmd start
 ```
 
-`npm.cmd start` 会构建前端并启动 Electron。使用已打包的程序时无需单独安装 Node.js。研究助手直接使用软件内配置的模型 API，换机无需安装 DSH。
+`npm.cmd start` 会构建前端并启动 Electron。首次启动可能继续下载 Electron 运行文件；如果终端显示 `Downloading Electron binary...`，请保持网络连接并等待窗口打开。使用已打包的程序时无需单独安装 Node.js。研究助手直接使用软件内配置的模型 API，换机无需安装 DSH。
+
+如果 npm 依赖安装成功，但 Electron 下载长时间没有进度或提示安装失败，请确认网络能够访问 [Electron 官方 GitHub Releases](https://github.com/electron/electron/releases)，更换可用网络后在项目目录重新执行 `npm.cmd exec -- electron --version`。显示版本号后再运行 `npm.cmd start`。
+
+已经克隆 0.6.0 分支的用户可在原目录执行以下命令更新。若本地有自行修改的文件，请先保存修改。
+
+```powershell
+git pull --ff-only origin feature/v0.6-sidechat
+npm.cmd ci
+npm.cmd start
+```
+
+### 构建 Windows 安装包
+
+源码仓库不包含 `release/` 中的安装文件。完成依赖安装后，在 0.6.0 源码目录执行以下命令，先确认 Electron 运行文件已下载，再构建安装包。
+
+```powershell
+npm.cmd exec -- electron --version
+npm.cmd run release
+```
+
+构建成功后，安装包为 `release/Evident-Setup.exe`，解压版为 `release/win-unpacked/Evident.exe`。安装后的应用可直接启动。当前 Windows 构建未做代码签名，请使用自己构建或来自可信来源的安装文件。
+
+### 首次使用
+
+启动后可先点击「打开示例项目」，使用合成数据体验结果分析和论文工具；也可点击「新建项目」开始自己的研究。按 Ctrl+L 打开研究助手，通过下面的模型设置配置真实 API，或先选择本地模拟模型体验交互。
+
+### Python 与数据迁移
 
 运行 Python 实验或使用科研绘图时，需要本机安装 Python 3，并确保 `python` 命令可用。绘图依赖可通过以下命令安装和检查，实验脚本的其他依赖按各自项目配置。
 
@@ -203,10 +232,9 @@ print(json.dumps({"estimate": 4 * hits / args.samples}))
 npm.cmd ci
 npm.cmd start
 npm.cmd test
-node tests/desktop.cjs
+node tests/sidechat.cjs
 npm.cmd run release
-node tests/desktop.cjs --packaged --network
-node tests/studio.cjs --packaged --zotero
+node tests/sidechat.cjs --packaged
 ```
 
-桌面测试使用临时数据目录和独立脚本。加 --network 时联网验证 Crossref。发布脚本仅输出本地安装文件。
+SideChat 桌面测试使用临时数据目录、内置模拟模型及独立脚本。旧版 `tests/desktop.cjs` 的部分界面定位仍需适配 0.6.0 工作台。需要单独验证 Crossref、Zotero 等联网功能时，可使用桌面和文献测试对应的可选参数。发布脚本仅输出本地安装文件。
