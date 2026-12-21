@@ -1,5 +1,20 @@
 # Evident 科研工作台
 
+> **最新开发版 v0.6.0（SideChat）**
+>
+> 当前默认分支 main 保留 v0.4.0。要使用最新科研助手、消融与参数敏感性技能，请切换到 [feature/v0.6-sidechat](https://github.com/HSEZCZYW/Evident/tree/feature/v0.6-sidechat)，阅读 [最新版安装与使用说明](https://github.com/HSEZCZYW/Evident/blob/feature/v0.6-sidechat/README.md)。
+>
+> Windows x64 电脑预先安装 Git 和 Node.js 24，在 PowerShell 中执行：
+>
+> ```powershell
+> git clone -b feature/v0.6-sidechat https://github.com/HSEZCZYW/Evident.git
+> cd Evident
+> npm.cmd ci
+> npm.cmd start
+> ```
+>
+> 首次启动后可打开示例项目，按 Ctrl+L 打开研究助手。无需另行安装 DSH，按最新版 README 配置 API Key 即可。
+
 ## 0.4.0 全局深色工作区
 
 工作台、文献、计划、任务、实验、分析、绘图及论文工具统一使用深色主题，输出图表和论文表格保留原来的纸面颜色。顶部可以切换项目、搜索或打开研究助手。使用 Alt+1 显示或隐藏项目树，拖动面板分隔线改变宽度，双击恢复默认宽度。研究页面的标签用于快速返回最近访问的页面，Ctrl+Tab 循环切换，中键关闭。切换页面前请保存正在编辑的研究日志。文件与终端继续使用独立的文件标签。
