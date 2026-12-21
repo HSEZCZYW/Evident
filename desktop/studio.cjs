@@ -3,17 +3,28 @@ const path = require('node:path')
 const fs = require('node:fs')
 const { spawn } = require('node:child_process')
 const keyFile = () => path.join(app.getPath('userData'), 'provider.bin')
+function agentSecrets() {
+  return require('./agent/secrets.cjs')
+}
 async function saveKey(key) {
   if (!(await safeStorage.isAsyncEncryptionAvailable())) throw Error('系统加密服务不可用')
   if (!/^sk-[a-z0-9_-]{24,}$/i.test(key)) throw Error('请检查 API Key')
   fs.writeFileSync(keyFile(), await safeStorage.encryptStringAsync(key))
+  await agentSecrets().saveKey(app.getPath('userData'), 'deepseek', key)
 }
 async function secret() {
-  if (!fs.existsSync(keyFile())) throw Error('请先在项目设置中配置 DeepSeek')
-  return (await safeStorage.decryptStringAsync(fs.readFileSync(keyFile()))).result
+  if (fs.existsSync(keyFile())) return (await safeStorage.decryptStringAsync(fs.readFileSync(keyFile()))).result
+  const key = await agentSecrets().readKey(app.getPath('userData'), 'deepseek')
+  if (key) return key
+  throw Error('请先在项目设置或研究助手中配置 API Key')
 }
 function hasKey() {
-  return fs.existsSync(keyFile())
+  return fs.existsSync(keyFile()) || agentSecrets().hasKey(app.getPath('userData'), 'deepseek')
+}
+async function clearKey() {
+  if (fs.existsSync(keyFile())) fs.unlinkSync(keyFile())
+  await agentSecrets().clearKey(app.getPath('userData'), 'deepseek')
+  return { cleared: true }
 }
 async function advise({ config, columns, instruction, image }) {
   const prompt =
@@ -88,4 +99,4 @@ async function render({ config, rows, format, raw }, win) {
   if (filePath) fs.writeFileSync(filePath, bytes)
   return Boolean(filePath)
 }
-module.exports = { advise, render, secret, saveKey, hasKey }
+module.exports = { advise, render, secret, saveKey, hasKey, clearKey }

@@ -202,7 +202,7 @@ function mockToolCalls(asked) {
 async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta, tools }) {
   const config = normalizeSettings(settings)
   if (config.provider === 'mock') return mockComplete({ messages, signal, onDelta, stream: config.stream })
-  if (!apiKey && config.provider !== 'ollama') throw Error('请先在 SideChat 设置中保存该模型的 API Key')
+  if (!apiKey && config.provider !== 'ollama') throw Error('请先保存该模型的 API Key')
   const fetchFn = fetchImpl || globalThis.fetch
   if (typeof fetchFn !== 'function') throw Error('当前环境无法发起模型请求')
   const headers = { 'Content-Type': 'application/json' }

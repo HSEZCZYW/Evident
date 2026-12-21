@@ -40,11 +40,15 @@ function panelOf(store) {
   }
 }
 
-function publicSettings(store, userData) {
+function publicSettings(store, userData, studio) {
   const settings = settingsOf(store)
+  const deepseekStudio = settings.provider === 'deepseek' && studio && typeof studio.hasKey === 'function' && studio.hasKey()
   return {
     ...settings,
-    hasKey: secrets.hasKey(userData, settings.provider) || (settings.provider === 'deepseek' && secrets.hasKey(userData, 'legacy-deepseek')),
+    hasKey:
+      secrets.hasKey(userData, settings.provider) ||
+      (settings.provider === 'deepseek' && secrets.hasKey(userData, 'legacy-deepseek')) ||
+      Boolean(deepseekStudio),
     keyStorage: 'safeStorage',
   }
 }
@@ -94,7 +98,7 @@ async function handle(data, { store, win, userData, studio, fetchImpl }) {
     }
     if (!current && list[0]) current = list[0].id
     return {
-      settings: publicSettings(store, userData),
+      settings: publicSettings(store, userData, studio),
       panel,
       sessions: list,
       skills: skills.listSkills(),
@@ -115,17 +119,29 @@ async function handle(data, { store, win, userData, studio, fetchImpl }) {
   if (op === 'saveSettings') {
     const next = gateway.normalizeSettings({ ...settingsOf(store), ...(data.settings || {}) })
     writeJson(store, 'agentSettings', next)
-    return publicSettings(store, userData)
+    return publicSettings(store, userData, studio)
   }
   if (op === 'saveKey') {
     const settings = settingsOf(store)
-    await secrets.saveKey(userData, data.provider || settings.provider, data.key)
-    return publicSettings(store, userData)
+    const provider = data.provider || settings.provider
+    await secrets.saveKey(userData, provider, data.key)
+    if (provider === 'deepseek' && studio && typeof studio.saveKey === 'function') {
+      try {
+        await studio.saveKey(String(data.key || '').trim())
+      } catch {}
+    }
+    return publicSettings(store, userData, studio)
   }
   if (op === 'clearKey') {
     const settings = settingsOf(store)
-    await secrets.clearKey(userData, data.provider || settings.provider)
-    return publicSettings(store, userData)
+    const provider = data.provider || settings.provider
+    await secrets.clearKey(userData, provider)
+    if (provider === 'deepseek' && studio && typeof studio.clearKey === 'function') {
+      try {
+        await studio.clearKey()
+      } catch {}
+    }
+    return publicSettings(store, userData, studio)
   }
   if (op === 'testConnection') {
     const settings = gateway.normalizeSettings({ ...settingsOf(store), ...(data.settings || {}) })

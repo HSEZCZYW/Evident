@@ -14,6 +14,7 @@ const { flow, watchProject, scheduleSync, stopProject, disposeFlow } = require('
 const zotero = require('./zotero.cjs')
 const studio = require('./studio.cjs')
 const agent = require('./agent/index.cjs')
+const dshChat = require('./dsh-chat.cjs')
 const approvedScripts = new Set()
 let win, store, queue
 if (process.env.EVIDENT_TEST_DIR) app.setPath('userData', process.env.EVIDENT_TEST_DIR)
@@ -287,6 +288,14 @@ async function handle(action, data) {
         store,
         win,
         userData: app.getPath('userData'),
+        studio,
+        fetchImpl: (url, opts) => net.fetch(url, opts),
+      })
+    case 'dshChat':
+      return dshChat.ask({
+        userData: app.getPath('userData'),
+        message: data.message,
+        context: data.context,
         studio,
         fetchImpl: (url, opts) => net.fetch(url, opts),
       })

@@ -64,7 +64,7 @@ export function AssistantPanel({ onClose }) {
           <X size={16} />
         </button>
       </div>
-      <small>通过本机 DSH 调用 DeepSeek。只发送当前任务摘要和你的问题，不读取密钥。</small>
+      <small>使用本机已保存的 API Key 调用模型。只发送当前任务摘要和你的问题，不读取密钥内容。</small>
       <details open>
         <summary>本地检查</summary>
         <pre className="assistant-notes">{notes}</pre>
