@@ -123,13 +123,19 @@ async function readError(response) {
 
 async function mockComplete({ messages, signal, onDelta, stream }) {
   const last = [...messages].reverse().find((item) => item.role === 'user')
-  const text = '模拟模型已收到：' + String((last && last.content) || '').slice(0, 400)
+  const asked = String((last && last.content) || '').slice(0, 400)
+  const text =
+    '模拟模型已收到：' +
+    asked +
+    (asked.includes('代码块')
+      ? '\n\n当前检查摘要：\n\n```checks.md\n还没有可分析的实验记录。\n```'
+      : '')
   if (!stream) {
     if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
     return { text, usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false } }
   }
   let out = ''
-  for (const piece of text.match(/.{1,8}/g) || [text]) {
+  for (const piece of text.match(/[\s\S]{1,8}/g) || [text]) {
     if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
     out += piece
     if (onDelta) onDelta(piece, out)

@@ -88,6 +88,13 @@ test('模拟模型可流式输出并报告真实 usage', async () => {
   assert.match(result.text, /模拟模型已收到/)
   assert.equal(result.usage.estimated, false)
   assert.ok(deltas.length > 1)
+  const fenced = await gateway.complete({
+    requestId: 'r1b',
+    settings: { provider: 'mock', stream: true },
+    messages: [{ role: 'user', content: '请用代码块展示' }],
+    signal: new AbortController().signal,
+  })
+  assert.match(fenced.text, /```checks\.md\n/)
 })
 
 test('取消后不再继续写入增量', async () => {

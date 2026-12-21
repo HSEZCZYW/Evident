@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowUp,
+  ChevronDown,
+  Copy,
   History,
+  Infinity,
+  MoreHorizontal,
+  Pencil,
   Plus,
+  RotateCcw,
   Settings2,
-  Sparkles,
   Square,
   X,
-  Copy,
-  RotateCcw,
-  Pencil,
 } from 'lucide-react'
 import { Button, Field, useApp, invoke } from '../ui'
 import { checks, latex, scopedRuns, summarize } from '../../desktop/domain.mjs'
@@ -20,6 +23,8 @@ const MODES = [
   ['plan', 'Plan'],
   ['agent', 'Agent'],
 ]
+const PLACEHOLDER = '规划、分析，/ 技能，@ 上下文'
+const FOLLOWUPS = ['分析当前实验结果', '解释配对差异', '检查缺失种子']
 
 export function SideChat({ open, width, onClose, onWidth, focusToken }) {
   const { p, runs, dataset, task, taskId } = useApp()
@@ -50,11 +55,14 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
   const [query, setQuery] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [plusOpen, setPlusOpen] = useState(false)
+  const [modeOpen, setModeOpen] = useState(false)
   const [settings, setSettings] = useState(null)
   const [error, setError] = useState('')
   const [mode, setMode] = useState('ask')
   const [stick, setStick] = useState(true)
   const [editing, setEditing] = useState('')
+  const [checksOpen, setChecksOpen] = useState(false)
   const logRef = useRef(null)
   const inputRef = useRef(null)
   const drag = useRef(null)
@@ -63,6 +71,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
 
   const messages = session?.messages || []
   const usage = [...messages].reverse().find((item) => item.usage)?.usage
+  const lastAssistant = [...messages].reverse().find((item) => item.role === 'assistant' && item.status === 'done')
 
   async function refresh(sessionId) {
     const boot = await invoke('agent', { id: p.id, op: 'bootstrap' })
@@ -118,6 +127,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
   }, [messages, stick, busy])
 
   const filtered = useMemo(() => sessions, [sessions])
+  const modeLabel = MODES.find(([id]) => id === mode)?.[1] || 'Ask'
 
   async function ensureSession() {
     if (session?.id) return session
@@ -134,11 +144,10 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
     setBusy(true)
     setDraft('')
     setStick(true)
+    setPlusOpen(false)
     try {
       const current = await ensureSession()
-      if (replaceId) {
-        setEditing('')
-      }
+      if (replaceId) setEditing('')
       await invoke('agent', {
         id: p.id,
         op: 'send',
@@ -169,7 +178,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
       const next = Math.min(720, Math.max(320, drag.current.width + (drag.current.x - ev.clientX)))
       onWidth(next)
     }
-      const up = async () => {
+    const up = async () => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       drag.current = null
@@ -194,20 +203,27 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
     >
       {open && <div className="sidechat-resizer" title="拖拽调整宽度" onMouseDown={onDragStart} />}
       <header className="sidechat-head">
-        <b>
-          <Sparkles size={15} /> SideChat
-        </b>
+        <b>{session?.title || 'SideChat'}</b>
         <div className="sidechat-actions">
-          <button className="btn bare" title="新建对话" onClick={() => invoke('agent', { id: p.id, op: 'createSession', mode }).then((created) => { setSession(created); setHistoryOpen(false) })}>
+          <button
+            className="sidechat-icon"
+            title="新建对话"
+            onClick={() =>
+              invoke('agent', { id: p.id, op: 'createSession', mode }).then((created) => {
+                setSession(created)
+                setHistoryOpen(false)
+              })
+            }
+          >
             <Plus size={15} />
           </button>
-          <button className="btn bare" title="历史记录" onClick={() => setHistoryOpen((v) => !v)}>
+          <button className="sidechat-icon" title="历史记录" onClick={() => setHistoryOpen((v) => !v)}>
             <History size={15} />
           </button>
-          <button className="btn bare" title="模型设置" onClick={() => setSettingsOpen((v) => !v)}>
+          <button className="sidechat-icon" title="模型设置" onClick={() => setSettingsOpen((v) => !v)}>
             <Settings2 size={15} />
           </button>
-          <button className="btn bare" title="关闭研究助手" onClick={onClose}>
+          <button className="sidechat-icon" title="关闭研究助手" onClick={onClose}>
             <X size={15} />
           </button>
         </div>
@@ -237,14 +253,15 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
                 {item.title}
               </button>
               <button
-                className="btn bare"
+                className="sidechat-icon"
                 title="重命名会话"
                 onClick={async () => {
                   const title = window.prompt('会话名称', item.title)
                   if (!title) return
                   await invoke('agent', { id: p.id, op: 'renameSession', sessionId: item.id, title })
                   setSessions(await invoke('agent', { id: p.id, op: 'listSessions', query }))
-                  if (session?.id === item.id) setSession(await invoke('agent', { id: p.id, op: 'getSession', sessionId: item.id }))
+                  if (session?.id === item.id)
+                    setSession(await invoke('agent', { id: p.id, op: 'getSession', sessionId: item.id }))
                 }}
               >
                 <Pencil size={13} />
@@ -275,6 +292,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
             const key = String(form.get('key') || '')
             if (key) await invoke('agent', { id: p.id, op: 'saveKey', provider: next.provider, key })
             setSettings(await invoke('agent', { id: p.id, op: 'bootstrap' }).then((boot) => boot.settings))
+            setSettingsOpen(false)
           }}
         >
           <Field label="Provider">
@@ -326,10 +344,6 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
           </div>
         </form>
       )}
-      <details className="sidechat-checks" open>
-        <summary>本地检查</summary>
-        <pre>{notes}</pre>
-      </details>
       <div
         className="sidechat-log"
         ref={logRef}
@@ -338,81 +352,107 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
           setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
         }}
       >
-        {!messages.length && <p className="muted">询问当前实验、解释结果，或先在设置中选择模型。</p>}
+        <button className="sidechat-status" onClick={() => setChecksOpen((v) => !v)}>
+          <span>
+            本地检查 · {table.rows.length ? table.rows.length + ' 条方法汇总' : '暂无实验记录'}
+            {task ? ' · ' + task.title : ''}
+          </span>
+          <ChevronDown size={14} className={checksOpen ? 'open' : ''} />
+        </button>
+        {checksOpen && (
+          <div className="sidechat-checks">
+            <pre>{notes}</pre>
+          </div>
+        )}
+        {!messages.length && <p className="sidechat-empty">询问当前实验、解释结果，或先选择模型后发送。</p>}
         {messages.map((item) => (
           <article key={item.id} className={'sidechat-msg ' + item.role}>
-            <div className="between">
-              <small>{item.role === 'user' ? '我' : '助手'}</small>
-              <span className="sidechat-msg-actions">
-                {item.role === 'assistant' && item.content && (
-                  <button className="btn bare" title="复制回答" onClick={() => navigator.clipboard.writeText(item.content)}>
-                    <Copy size={13} />
-                  </button>
+            {item.role === 'user' ? (
+              <div className="sidechat-user-bubble">
+                <p>{item.content}</p>
+                <button
+                  className="sidechat-icon"
+                  title="编辑后重新发送"
+                  onClick={() => {
+                    setEditing(item.id)
+                    setDraft(item.content)
+                    inputRef.current?.focus()
+                  }}
+                >
+                  <Pencil size={13} />
+                </button>
+              </div>
+            ) : (
+              <>
+                {item.status === 'streaming' && <div className="sidechat-status static">正在生成</div>}
+                <MarkdownMessage text={item.content || (item.status === 'streaming' ? '正在生成…' : '')} />
+                {item.status === 'cancelled' && <small className="sidechat-note">已停止生成</small>}
+                {item.status === 'error' && <small className="error">{item.content || '生成失败'}</small>}
+                {item.status !== 'streaming' && (
+                  <div className="sidechat-msg-actions">
+                    {item.content && (
+                      <button
+                        className="sidechat-icon"
+                        title="复制回答"
+                        onClick={() => navigator.clipboard.writeText(item.content)}
+                      >
+                        <Copy size={14} />
+                      </button>
+                    )}
+                    <button
+                      className="sidechat-icon"
+                      title="重新生成"
+                      onClick={() => {
+                        const prev = [...messages].reverse().find((msg) => msg.role === 'user')
+                        if (prev) send(prev.content)
+                      }}
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                    <button
+                      className="sidechat-icon"
+                      title="更多操作"
+                      onClick={() => {
+                        setDraft(item.content || '')
+                        inputRef.current?.focus()
+                      }}
+                    >
+                      <MoreHorizontal size={14} />
+                    </button>
+                  </div>
                 )}
-                {item.role === 'user' && (
-                  <button
-                    className="btn bare"
-                    title="编辑后重新发送"
-                    onClick={() => {
-                      setEditing(item.id)
-                      setDraft(item.content)
-                      inputRef.current?.focus()
-                    }}
-                  >
-                    <Pencil size={13} />
-                  </button>
-                )}
-                {item.role === 'assistant' && item.status !== 'streaming' && (
-                  <button
-                    className="btn bare"
-                    title="重新生成"
-                    onClick={() => {
-                      const prev = [...messages].reverse().find((msg) => msg.role === 'user')
-                      if (prev) send(prev.content)
-                    }}
-                  >
-                    <RotateCcw size={13} />
-                  </button>
-                )}
-              </span>
-            </div>
-            {item.role === 'assistant' ? <MarkdownMessage text={item.content || (item.status === 'streaming' ? '正在生成…' : '')} /> : <p>{item.content}</p>}
-            {item.status === 'cancelled' && <small>已停止生成</small>}
-            {item.status === 'error' && <small className="error">{item.content || '生成失败'}</small>}
+              </>
+            )}
           </article>
         ))}
+        {lastAssistant && !busy && (
+          <div className="sidechat-followups">
+            {FOLLOWUPS.map((text) => (
+              <button key={text} type="button" onClick={() => send(text)}>
+                {text}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       {error && (
         <div className="error sidechat-error">
           {error}
-          <Button onClick={() => send(draft || [...messages].reverse().find((item) => item.role === 'user')?.content)}>重试</Button>
+          <Button onClick={() => send(draft || [...messages].reverse().find((item) => item.role === 'user')?.content)}>
+            重试
+          </Button>
         </div>
       )}
-      <div className="sidechat-input">
-        <div className="sidechat-meta">
-          <select value={mode} onChange={(e) => setMode(e.target.value)} title="对话模式">
-            {MODES.map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <small>
-            {settings ? settings.provider + ' · ' + settings.model : '未载入模型'}
-            {usage
-              ? ' · ' + (usage.estimated ? '估算 ' : '') + usage.totalTokens + ' tokens'
-              : ' · Token 未知'}
-          </small>
-        </div>
+      <div className="sidechat-composer">
         <textarea
           ref={inputRef}
-          rows={3}
+          rows={2}
           value={draft}
-          placeholder="Enter 发送，Shift+Enter 换行"
+          placeholder={PLACEHOLDER}
           onChange={(e) => {
             setDraft(e.target.value)
             e.target.style.height = 'auto'
-            e.target.style.height = Math.min(180, e.target.scrollHeight) + 'px'
+            e.target.style.height = Math.min(160, e.target.scrollHeight) + 'px'
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
@@ -421,15 +461,90 @@ export function SideChat({ open, width, onClose, onWidth, focusToken }) {
             }
           }}
         />
-        <div className="row wrap">
+        <div className="sidechat-composer-bar">
+          <div className="sidechat-plus">
+            <button className="sidechat-round" title="添加上下文" onClick={() => setPlusOpen((v) => !v)}>
+              <Plus size={15} />
+            </button>
+            {plusOpen && (
+              <div className="sidechat-menu">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft((prev) => (prev ? prev + '\n' : '') + '@当前实验')
+                    setPlusOpen(false)
+                    inputRef.current?.focus()
+                  }}
+                >
+                  @当前实验
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDraft((prev) => (prev ? prev + '\n' : '') + '@实验结果')
+                    setPlusOpen(false)
+                    inputRef.current?.focus()
+                  }}
+                >
+                  @实验结果
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsOpen(true)
+                    setPlusOpen(false)
+                  }}
+                >
+                  模型设置
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="sidechat-mode">
+            <button className="sidechat-pill" title="对话模式" onClick={() => setModeOpen((v) => !v)}>
+              <Infinity size={14} />
+              {modeLabel}
+              <ChevronDown size={13} />
+            </button>
+            {modeOpen && (
+              <div className="sidechat-menu">
+                {MODES.map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={mode === id ? 'on' : ''}
+                    onClick={() => {
+                      setMode(id)
+                      setModeOpen(false)
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <button className="sidechat-model" title="当前模型" onClick={() => setSettingsOpen(true)}>
+            {settings ? settings.model : '选择模型'}
+            <ChevronDown size={13} />
+          </button>
+          <span className="sidechat-usage">
+            {usage ? (usage.estimated ? '估算 ' : '') + usage.totalTokens + ' tokens' : ''}
+          </span>
           {busy ? (
-            <Button icon={Square} onClick={stop}>
-              停止生成
-            </Button>
+            <button className="sidechat-send stop" title="停止生成" onClick={stop}>
+              <Square size={13} />
+            </button>
           ) : (
-            <Button tone="primary" icon={Sparkles} disabled={!draft.trim()} onClick={() => send(draft, editing)}>
-              发送
-            </Button>
+            <button
+              className="sidechat-send"
+              title="发送"
+              aria-label="发送"
+              disabled={!draft.trim()}
+              onClick={() => send(draft, editing)}
+            >
+              <ArrowUp size={15} />
+            </button>
           )}
         </div>
       </div>

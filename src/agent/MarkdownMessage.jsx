@@ -1,6 +1,7 @@
 import ReactMarkdown from 'react-markdown'
 import gfm from 'remark-gfm'
 import katex from 'katex'
+import { Copy } from 'lucide-react'
 import 'katex/dist/katex.min.css'
 
 function renderMath(text) {
@@ -36,6 +37,17 @@ function MathText({ text }) {
   )
 }
 
+function codeTitle(className, value) {
+  const lang = String(className || '')
+    .replace(/^language-/, '')
+    .trim()
+  const first = String(value || '')
+    .split('\n')[0]
+    .trim()
+  if ((/[\\/]/.test(first) || /^[\w.-]+\.[A-Za-z0-9]+$/.test(first)) && first.length < 80) return first
+  return lang || 'code'
+}
+
 export function MarkdownMessage({ text }) {
   return (
     <div className="agent-markdown">
@@ -56,17 +68,20 @@ export function MarkdownMessage({ text }) {
           code: ({ className, children }) => {
             const value = String(children || '').replace(/\n$/, '')
             const block = Boolean(className) || value.includes('\n')
-            if (!block) return <code>{value}</code>
+            if (!block) return <code className="agent-inline-code">{value}</code>
             return (
-              <div className="agent-code">
-                <button
-                  type="button"
-                  className="btn bare"
-                  title="复制代码"
-                  onClick={() => navigator.clipboard.writeText(value)}
-                >
-                  复制
-                </button>
+              <div className="agent-code-card">
+                <div className="agent-code-head">
+                  <span>{codeTitle(className, value)}</span>
+                  <button
+                    type="button"
+                    className="sidechat-icon"
+                    title="复制代码"
+                    onClick={() => navigator.clipboard.writeText(value)}
+                  >
+                    <Copy size={13} />
+                  </button>
+                </div>
                 <pre>
                   <code className={className}>{value}</code>
                 </pre>
