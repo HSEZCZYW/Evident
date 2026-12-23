@@ -1056,10 +1056,12 @@ function GpuPanel({ gpu, gpuTarget, remote: connectedRemote, onTarget, onRefresh
                   <div className="evr-procs">
                     {g.processes && g.processes.length > 0 ? (
                       g.processes.map((p, i) => (
-                        <div className="evr-proc" key={i} title={p.name}>
-                          <span className="evr-ellipsis">{p.name}</span>
+                        <div className="evr-proc" key={i} title={p.name || p.command}>
+                          <span className="evr-ellipsis">{p.name || p.command || '未知进程'}</span>
                           <small>
+                            {p.user ? p.user + ' · ' : data.target ? '用户未知 · ' : ''}
                             PID {p.pid === null || p.pid === undefined ? '—' : p.pid} · {fmtNum(p.memUsed)} MiB
+                            {p.elapsed ? ' · 已运行 ' + p.elapsed : ''}
                           </small>
                         </div>
                       ))

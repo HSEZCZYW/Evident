@@ -7,6 +7,7 @@ const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { StringDecoder } = require('node:string_decoder')
 const { randomUUID } = require('node:crypto')
+const { GPU_QUERY, PROCESS_QUERY, FORMAT, parseGpuCsv, attachProcesses, attachOwners, gpuPids, remoteGpuCommand, parseRemoteGpu } = require('./gpu.cjs')
 
 const IS_WIN = process.platform === 'win32'
 const projects = new Map()
@@ -1250,55 +1251,8 @@ async function runPython(data, ctx) {
 /* GPU 监控                                                            */
 /* ------------------------------------------------------------------ */
 
-function num(v) {
-  const n = Number.parseFloat(String(v).trim())
-  return Number.isFinite(n) ? n : null
-}
-
-function parseGpuCsv(text) {
-  const gpus = []
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const s = line.trim()
-    if (!s) continue
-    const parts = s.split(',').map((x) => x.trim())
-    if (parts.length < 7) continue
-    const index = Number.parseInt(parts[0], 10)
-    if (!Number.isFinite(index)) continue
-    gpus.push({
-      index,
-      name: parts[1],
-      uuid: parts[2],
-      memUsed: num(parts[3]),
-      memTotal: num(parts[4]),
-      util: num(parts[5]),
-      temp: num(parts[6]),
-      processes: [],
-    })
-  }
-  return gpus
-}
-
-function attachProcesses(gpus, text) {
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const s = line.trim()
-    if (!s) continue
-    const parts = s.split(',').map((x) => x.trim())
-    if (parts.length < 4) continue
-    const gpu = gpus.find((g) => g.uuid === parts[0])
-    if (!gpu) continue
-    gpu.processes.push({
-      pid: Number.parseInt(parts[1], 10) || null,
-      name: parts.slice(2, -1).join(',') || parts[2],
-      memUsed: num(parts[parts.length - 1]),
-    })
-  }
-}
-
 async function gpuLocal() {
-  const query = [
-    '--query-gpu=index,name,uuid,memory.used,memory.total,utilization.gpu,temperature.gpu',
-    '--format=csv,noheader,nounits',
-  ]
+  const query = [GPU_QUERY, FORMAT]
   const smi = IS_WIN ? findInPath('nvidia-smi.exe') || 'nvidia-smi' : 'nvidia-smi'
   const r = await execFileP(smi, query, 6000)
   if (r.err) {
@@ -1312,35 +1266,21 @@ async function gpuLocal() {
   if (!gpus.length) {
     return { available: false, gpus: [], reason: 'nvidia-smi 未返回 GPU 信息', target: '', targetLabel: '本地（本机）' }
   }
-  const p = await execFileP(smi, ['--query-compute-apps=gpu_uuid,pid,process_name,used_memory', '--format=csv,noheader,nounits'], 6000)
+  const p = await execFileP(smi, [PROCESS_QUERY, FORMAT], 6000)
   if (!p.err) attachProcesses(gpus, p.stdout)
+  const pids = gpuPids(gpus)
+  if (!IS_WIN && pids.length) {
+    const owners = await execFileP('ps', ['-p', pids.join(','), '-o', 'pid=', '-o', 'user:40=', '-o', 'etime=', '-o', 'comm='], 4000)
+    if (owners.stdout) attachOwners(gpus, owners.stdout)
+  }
   return { available: true, gpus, at: Date.now(), target: '', targetLabel: '本地（本机）' }
 }
 
 async function gpuRemote(ctx, id, remoteName) {
   const session = requireRemoteSession(ctx, id, remoteName)
-  const cmd = [
-    'if ! command -v nvidia-smi >/dev/null 2>&1; then printf "__EVR_NO_SMI__\\n"; exit 0; fi',
-    "nvidia-smi --query-gpu=index,name,uuid,memory.used,memory.total,utilization.gpu,temperature.gpu --format=csv,noheader,nounits 2>/dev/null || printf '__EVR_SMI_FAIL__\\n'",
-    "printf '__EVR_SPLIT__\\n'",
-    'nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null || true',
-  ].join('\n')
-  const cap = await execRemote(session, cmd, { timeout: 8000 })
-  const out = cap.stdout || ''
   const targetLabel = 'SSH · ' + remoteName
-  if (out.includes('__EVR_NO_SMI__')) {
-    return { available: false, gpus: [], reason: '远端未检测到 nvidia-smi（可能未安装 NVIDIA 驱动）', target: remoteName, targetLabel }
-  }
-  if (out.includes('__EVR_SMI_FAIL__')) {
-    return { available: false, gpus: [], reason: '远端 nvidia-smi 执行失败（驱动或权限问题）', target: remoteName, targetLabel }
-  }
-  const [gpuPart, procPart] = out.split('__EVR_SPLIT__')
-  const gpus = parseGpuCsv(gpuPart)
-  if (!gpus.length) {
-    return { available: false, gpus: [], reason: '远端 nvidia-smi 未返回 GPU 信息', target: remoteName, targetLabel }
-  }
-  attachProcesses(gpus, procPart || '')
-  return { available: true, gpus, at: Date.now(), target: remoteName, targetLabel }
+  const cap = await execRemote(session, remoteGpuCommand(), { timeout: 8000 })
+  return { ...parseRemoteGpu(cap.stdout || ''), at: Date.now(), target: remoteName, targetLabel }
 }
 
 /* ------------------------------------------------------------------ */

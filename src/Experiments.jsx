@@ -62,7 +62,7 @@ function Devices() {
   ))
 }
 export function Experiments() {
-  const { p, runs, open, jobs } = useApp()
+  const { p, runs, open, jobs, go } = useApp()
   const [tab, setTab] = useState(jobs.length ? 'queue' : 'records')
   useEffect(() => {
     if (jobs.length) setTab('queue')
@@ -85,6 +85,7 @@ export function Experiments() {
           ' 个任务排队中'
         }
       >
+        <Button onClick={() => go('study')}>实验方案</Button>
         <Button icon={FileUp} onClick={() => open('import')}>
           导入结果
         </Button>

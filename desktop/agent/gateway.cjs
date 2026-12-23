@@ -190,6 +190,8 @@ async function mockComplete({ messages, signal, onDelta, stream }) {
 }
 
 function mockToolCalls(asked) {
+  if (/证据复核|mentor_review/.test(asked)) return [{ id: 'call_mentor_review', name: 'mentor_review', arguments: '{}' }]
+  if (/查看实验方案|list_studies/.test(asked)) return [{ id: 'call_list_studies', name: 'list_studies', arguments: '{}' }]
   if (/列出任务|list_tasks/.test(asked)) return [{ id: 'call_list_tasks', name: 'list_tasks', arguments: '{}' }]
   if (/今日研究|research_brief/.test(asked)) return [{ id: 'call_brief', name: 'research_brief', arguments: '{}' }]
   if (/打开结果|open_page/.test(asked)) return [{ id: 'call_open_page', name: 'open_page', arguments: '{"page":"results"}' }]

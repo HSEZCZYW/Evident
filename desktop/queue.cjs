@@ -14,11 +14,14 @@ class Queue {
   enqueue(id, items) {
     this.store.get(id)
     if (!items.length || items.length > 100) throw Error('每批支持 1 到 100 个任务')
+    const versions = new Map()
     const batch = items.map((item) => {
-      const { script, method, dataset, seed, params, builtin, taskId } = item
+      const { script, method, dataset, seed, params, builtin, taskId, studyId, expectedVersion } = item
       if (!method?.trim() || !dataset?.trim() || !/^\d{1,9}$/.test(seed))
         throw Error('请填写方法、数据集和非负整数种子')
-      const version = builtin ? null : sha(readFileSync(script))
+      if (!builtin && !versions.has(script)) versions.set(script, sha(readFileSync(script)))
+      const version = builtin ? null : versions.get(script)
+      if (expectedVersion && version !== expectedVersion) throw Error('脚本内容已变化，请重新核对实验方案')
       return record({
         project: id,
         script,
@@ -29,6 +32,7 @@ class Queue {
         builtin,
         version,
         taskId: taskId || '',
+        ...(studyId ? { studyId } : {}),
         status: 'pending',
         log: '',
       })
@@ -133,6 +137,7 @@ class Queue {
       if (job.status === 'cancelled') return
       result.jobId = job.id
       if (job.taskId) result.taskId = job.taskId
+      if (job.studyId) result.studyId = job.studyId
       this.store.transaction(() => {
         this.store.change(project, { field: 'append', value: [result] })
         job.status = 'done'

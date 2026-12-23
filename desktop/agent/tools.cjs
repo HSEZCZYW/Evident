@@ -3,7 +3,9 @@
 const { randomUUID } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const { summarize, checks, scopedRuns, activeRuns, lower } = require('../domain.mjs')
+const { summarize, checks, scopedRuns, activeRuns, lower, fingerprint } = require('../domain.mjs')
+const { mentorState, researchEvidence } = require('../mentor.mjs')
+const { normalizeStudy, expandStudy, studyProgress } = require('../study.mjs')
 const { ablation, analysisReport, compareSeeds } = require('../comparison.mjs')
 const { briefFromStore } = require('../brief.mjs')
 const { record } = require('../store.cjs')
@@ -12,7 +14,9 @@ const PAGES = {
   home: '工作台',
   library: '文献库',
   plans: '研究计划',
+  mentor: '科研导师',
   tasks: '实验任务',
+  study: '实验方案',
   files: '文件与终端',
   experiments: '实验中心',
   results: '结果分析',
@@ -22,6 +26,35 @@ const PAGES = {
 }
 
 const TOOLS = [
+  {
+    name: 'list_studies',
+    title: '查看实验方案',
+    risk: 'read',
+    description: '查看已保存实验方案的研究范围、总运行数及进度。可指定实验任务编号。',
+    parameters: { type: 'object', properties: { taskId: { type: 'string' } }, additionalProperties: false },
+  },
+  {
+    name: 'save_study',
+    title: '保存实验运行清单',
+    risk: 'write',
+    description: '用户确定实验范围后，生成可复现的任务绑定运行清单。预览包含所有数据集、种子、方法和参数，确认后保存。不会创建脚本或启动实验。',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string' }, taskId: { type: 'string' },
+        kind: { type: 'string', enum: ['ablation', 'sensitivity', 'custom'] },
+        datasetArgument: { type: 'string', description: '实际脚本的数据集参数名称，不含 --。仅单个数据集可留空。' },
+        datasets: { type: 'array', items: { type: 'object', properties: {
+          name: { type: 'string' }, seeds: { type: 'array', items: { type: 'string' } },
+        }, required: ['name', 'seeds'], additionalProperties: false } },
+        variants: { type: 'array', items: { type: 'object', properties: {
+          method: { type: 'string' }, params: { type: 'object', additionalProperties: { type: ['string', 'number', 'boolean'] } },
+        }, required: ['method', 'params'], additionalProperties: false } },
+      },
+      required: ['title', 'taskId', 'kind', 'datasetArgument', 'datasets', 'variants'],
+      additionalProperties: false,
+    },
+  },
   {
     name: 'project_overview',
     title: '项目概览',
@@ -90,6 +123,46 @@ const TOOLS = [
         baseline: { type: 'string' },
         variant: { type: 'string' },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mentor_review',
+    title: '核对研究证据',
+    risk: 'read',
+    description: '本地检查任务内的指标、种子、配置与论文证据关联，仅返回检查摘要。指定任务编号和数据集可缩小范围。',
+    parameters: {
+      type: 'object',
+      properties: { taskId: { type: 'string' }, dataset: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'mentor_notes',
+    title: '查看科研记录',
+    risk: 'read',
+    description: '按当前研究范围读取最近保存的科研决策和原则。',
+    parameters: {
+      type: 'object',
+      properties: { taskId: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'save_mentor_entry',
+    title: '保存科研决策或原则',
+    risk: 'write',
+    description: '提出一条科研决策或原则，完整展示给研究者确认后保存为 AI 建议。记录必须明确理由与待核对证据。',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['decision', 'principle'] },
+        title: { type: 'string' },
+        text: { type: 'string' },
+        taskId: { type: 'string' },
+        dataset: { type: 'string' },
+      },
+      required: ['kind', 'title', 'text'],
       additionalProperties: false,
     },
   },
@@ -197,9 +270,14 @@ function findTask(project, args = {}) {
 }
 
 function datasetOf(project, args = {}, taskId) {
-  const runs = scopedRuns(activeRuns(project.runs || []), args.taskId || taskId || '')
+  const selected = args.taskId ?? taskId ?? ''
+  if (selected && !findTask(project, { taskId: selected })) throw Error('找不到实验任务')
+  const runs = scopedRuns(activeRuns(project.runs || []), selected)
   const names = [...new Set(runs.map((run) => run.dataset))]
-  if (args.dataset && names.includes(args.dataset)) return { runs, dataset: args.dataset }
+  if (args.dataset) {
+    if (!names.includes(args.dataset)) throw Error('指定范围内找不到数据集')
+    return { runs, dataset: args.dataset }
+  }
   return { runs, dataset: names[0] || '' }
 }
 
@@ -219,8 +297,9 @@ function compactTable(table) {
   }
 }
 
-function schemas(mode) {
-  return TOOLS.filter((tool) => mode === 'agent' || tool.risk !== 'write').map((tool) => ({
+function schemas(mode, { mentorNotes = true } = {}) {
+  return TOOLS.filter((tool) => (mode === 'agent' || tool.risk !== 'write') &&
+    (mentorNotes || !['mentor_notes', 'save_mentor_entry'].includes(tool.name))).map((tool) => ({
     type: 'function',
     function: {
       name: tool.name,
@@ -249,34 +328,80 @@ async function execute(name, rawArgs, ctx) {
   const tool = toolOf(name)
   if (!tool) throw Error('未知工具')
   if (tool.risk === 'write' && ctx.mode !== 'agent') throw Error('当前模式不能执行写入')
-  const args = parseArgs(rawArgs)
+  if (ctx.mentorNotes === false && ['mentor_notes', 'save_mentor_entry'].includes(name))
+    throw Error('请先开启科研导师或明确请求使用科研记录')
+  let args = parseArgs(rawArgs)
   const project = ctx.store.get(ctx.projectId)
-  if (tool.risk === 'write' && !ctx.confirmed) {
-    return {
-      pending: true,
-      name,
-      title: tool.title,
-      args,
-      preview: previewWrite(tool, args, project),
-    }
+  if (tool.risk === 'write') {
+    const prepared = prepareWrite(tool, args, project, ctx.taskId)
+    args = prepared.args
+    if (!ctx.confirmed) return { pending: true, name, title: tool.title, ...prepared }
+    if (ctx.guard && prepared.guard !== ctx.guard) throw Error('实验数据或任务目录已变化，请重新提出操作并确认')
   }
   const result = await run(tool.name, args, { ...ctx, project })
   return { pending: false, name, title: tool.title, args, result }
 }
 
-function previewWrite(tool, args, project) {
-  if (tool.name === 'create_task') return '新建实验任务「' + String(args.title || '') + '」，目录 ' + String(args.path || '')
-  if (tool.name === 'save_plan') return '保存研究计划「' + String(args.title || '') + '」'
-  if (tool.name === 'save_report') {
-    const task = findTask(project || { tasks: [] }, { taskId: args.taskId })
-    return '把分析报告写入「' + (task?.title || '当前任务') + '」的 analysis 目录，不覆盖已有文件'
+function prepareWrite(tool, args, project, currentTaskId) {
+  const text = (value, limit, label) => {
+    if (typeof value !== 'string' || !value.trim() || value.length > limit) throw Error(label + '无效或过长')
+    return value.trim()
   }
-  return tool.title
+  if (tool.name === 'create_task') {
+    const title = text(args.title, 200, '任务标题')
+    const taskPath = text(args.path, 2000, '实验路径')
+    return { args: { title, path: taskPath }, preview: '登记实验任务「' + title + '」\n目录：' + taskPath,
+      guard: JSON.stringify([title, taskPath]) }
+  }
+  if (tool.name === 'save_study') {
+    const study = normalizeStudy({ ...args, taskId: args.taskId || currentTaskId })
+    const task = findTask(project, { taskId: study.taskId })
+    if (!task) throw Error('请先关联已有实验任务')
+    const content = JSON.stringify(study, null, 2)
+    if (content.length > 20000) throw Error('方案预览过长，请按任务或扫描参数拆分')
+    return { args: study, guard: JSON.stringify([task.id, task.title, task.path, task.remote]),
+      preview: '实验方案「' + study.title + '」\n关联：' + task.title + '\n共 ' + expandStudy(study).length + ' 次运行\n' + content }
+  }
+  if (tool.name === 'save_plan' || tool.name === 'save_mentor_entry') {
+    const title = text(args.title, 200, '标题')
+    const content = text(args.text, 10000, '正文')
+    if (tool.name === 'save_plan') return { args: { title, text: content }, preview: '保存研究计划「' + title + '」\n' + content,
+      guard: JSON.stringify([title, content]) }
+    const taskId = args.taskId ?? currentTaskId ?? ''
+    if (typeof taskId !== 'string' || (taskId && !findTask(project, { taskId }))) throw Error('找不到关联实验任务')
+    if (!['decision', 'principle'].includes(args.kind)) throw Error('科研记录类型无效')
+    const dataset = typeof args.dataset === 'string' ? args.dataset : ''
+    const task = taskId ? findTask(project, { taskId }) : null
+    return { args: { kind: args.kind, title, text: content, taskId, dataset },
+      preview: '保存 AI 建议「' + title + '」\n范围：' + (task?.title || '全项目') + (dataset ? ' / ' + dataset : '') + '\n' + content,
+      guard: JSON.stringify([taskId, task?.title || '', task?.path || '', dataset]) }
+  }
+  if (tool.name === 'save_report') {
+    const task = findTask(project, { taskId: args.taskId || currentTaskId })
+    if (!task) throw Error('请先指定实验任务')
+    const scope = datasetOf(project, { ...args, taskId: task.id }, task.id)
+    if (!scope.dataset) throw Error('这个任务还没有可写入的结果')
+    const table = summarize(scope.runs, scope.dataset)
+    const metric = metricOf(table, args.metric)
+    const methods = table.rows.filter((row) => row.cells[metric]).map((row) => row.method)
+    const baseline = methodOf(methods, args.baseline)
+    return { args: { taskId: task.id, dataset: scope.dataset, metric, baseline },
+      preview: '把分析报告写入「' + task.title + '」的 analysis 目录\n' + (task.mirror || task.path) +
+        '\n数据集：' + scope.dataset + '，指标：' + metric + '，基线：' + baseline,
+      guard: JSON.stringify([task.id, task.title, task.path, task.remote, task.mirror, fingerprint(table, project.directions || {})]) }
+  }
+  throw Error('未知写入操作')
 }
 
 function metricOf(table, requested) {
   if (!table?.metrics?.length) return ''
-  return table.metrics.includes(requested) ? requested : table.metrics[0]
+  if (requested && !table.metrics.includes(requested)) throw Error('找不到指定指标')
+  return requested || table.metrics[0]
+}
+
+function methodOf(methods, requested) {
+  if (requested && !methods.includes(requested)) throw Error('找不到指定方法')
+  return requested || methods[0] || ''
 }
 
 function minimizeOf(project, metric) {
@@ -287,6 +412,18 @@ function minimizeOf(project, metric) {
 async function run(name, args, ctx) {
   const { project, store, projectId } = ctx
   if (name === 'research_brief') return briefFromStore(project, store.jobs(projectId))
+  if (name === 'list_studies') {
+    const taskId = args.taskId ?? ctx.taskId ?? ''
+    if (taskId && !findTask(project, { taskId })) throw Error('找不到实验任务')
+    const studies = (project.studies || []).filter((study) => !taskId || study.taskId === taskId)
+    const jobs = store.jobs(projectId)
+    return { count: studies.length, studies: studies.slice(0, 12).map((study) => {
+      const progress = studyProgress(study, project, jobs)
+      return { id: study.id, title: study.title, taskId: study.taskId, kind: study.kind,
+        total: progress.total, counts: progress.counts, methods: study.variants.map((row) => row.method).slice(0, 30),
+        datasets: study.datasets.map((row) => row.name) }
+    }) }
+  }
   if (name === 'project_overview') {
     return {
       name: project.name,
@@ -298,6 +435,21 @@ async function run(name, args, ctx) {
     }
   }
   if (name === 'list_tasks') return (project.tasks || []).map(publicTask)
+  if (name === 'mentor_review') {
+    const taskId = args.taskId ?? ctx.taskId ?? ''
+    if (taskId && !findTask(project, { taskId })) throw Error('找不到实验任务')
+    const review = researchEvidence(project, { taskId, dataset: args.dataset || '' })
+    return { taskId, dataset: review.dataset, effectiveRuns: review.runIds.length,
+      groupCount: review.groups.length, issueCount: review.issues.length, groups: review.groups.slice(0, 20),
+      issues: review.issues.slice(0, 60), note: '本地检查不等同于因果归因或统计显著性验证。' }
+  }
+  if (name === 'mentor_notes') {
+    const taskId = args.taskId ?? ctx.taskId ?? ''
+    if (taskId && !findTask(project, { taskId })) throw Error('找不到实验任务')
+    return mentorState(project).entries.filter((entry) => entry.kind !== 'review' &&
+      (!taskId || !entry.taskId || entry.taskId === taskId)).slice(0, 12)
+      .map(({ kind, owner, title, text, at, taskId, dataset }) => ({ kind, owner, title, text: text.slice(0, 1200), at, taskId, dataset }))
+  }
   if (name === 'inspect_task') {
     const task = findTask(project, args)
     if (!task) throw Error('找不到实验任务')
@@ -318,8 +470,8 @@ async function run(name, args, ctx) {
     const metric = metricOf(table, args.metric)
     if (!metric) return { dataset: table.dataset, note: '没有数值指标。' }
     const methods = table.rows.filter((row) => row.cells[metric]).map((row) => row.method)
-    const baseline = methods.includes(args.baseline) ? args.baseline : methods[0]
-    const variant = methods.includes(args.variant) ? args.variant : methods.find((method) => method !== baseline)
+    const baseline = methodOf(methods, args.baseline)
+    const variant = args.variant ? methodOf(methods, args.variant) : methods.find((method) => method !== baseline)
     if (!baseline || !variant || baseline === variant) {
       return { dataset: table.dataset, metric, note: '至少需要两种方法才能配对比较。' }
     }
@@ -385,6 +537,16 @@ async function run(name, args, ctx) {
     store.change(projectId, { field: 'plans', value: [...(project.plans || []), plan] })
     return { id: plan.id, title: plan.title }
   }
+  if (name === 'save_mentor_entry') {
+    const next = store.change(projectId, { field: 'mentor', value: { ...args, op: 'add', owner: 'assistant' } })
+    const entry = mentorState(next).entries[0]
+    return { id: entry.id, title: entry.title, taskId: entry.taskId, kind: entry.kind }
+  }
+  if (name === 'save_study') {
+    const next = store.change(projectId, { field: 'study', value: { op: 'add', study: args } })
+    const study = next.studies[0]
+    return { id: study.id, taskId: study.taskId, title: study.title, total: expandStudy(study).length }
+  }
   if (name === 'save_report') {
     const task = findTask(project, { taskId: args.taskId || ctx.taskId })
     if (!task) throw Error('请先指定实验任务')
@@ -393,7 +555,7 @@ async function run(name, args, ctx) {
     const table = summarize(scope.runs.filter((run) => !run.excluded), scope.dataset)
     const metric = metricOf(table, args.metric)
     const methods = metric ? table.rows.filter((row) => row.cells[metric]).map((row) => row.method) : []
-    const baseline = methods.includes(args.baseline) ? args.baseline : methods[0] || ''
+    const baseline = methodOf(methods, args.baseline)
     const text = analysisReport({
       table,
       directions: project.directions || {},

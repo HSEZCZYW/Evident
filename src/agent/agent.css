@@ -228,6 +228,10 @@
   background: #23252a;
 }
 .sidechat-tool small {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
   color: #9aa0aa;
 }
 .sidechat-tool-actions {

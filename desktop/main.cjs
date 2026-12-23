@@ -5,6 +5,7 @@ const { execFile } = require('node:child_process')
 const { Store, record, sha } = require('./store.cjs')
 const { Queue } = require('./queue.cjs')
 const { parseRuns } = require('./domain.mjs')
+const { studyBatch } = require('./study.mjs')
 const { methods, datasets } = require('../bench/clustering.cjs')
 const { workspace, access, sessions, stop } = require('./workspace.cjs')
 const { runner, disposeRunners } = require('./runner.cjs')
@@ -158,6 +159,7 @@ async function handle(action, data) {
     case 'create':
       return state(store.create(data.name, data.example).id)
     case 'change':
+      if (data.field === 'study' && data.value?.op === 'bind') throw Error('请通过实验方案选择脚本')
       store.change(id, data)
       if (['tasks', 'watchRoots', 'autoRoots'].includes(data.field)) {
         if (data.field === 'autoRoots') flow({ id, op: 'watch' }, { store, win }).catch(() => {})
@@ -201,6 +203,41 @@ async function handle(action, data) {
       const file = await openFile(['py'], 'Python 脚本')
       if (file) approvedScripts.add(file)
       return file
+    }
+    case 'studyBind': {
+      const script = data.script
+      if (typeof script !== 'string' || !approvedScripts.has(script) || !path.isAbsolute(script) ||
+          !/\.py$/i.test(script) || !fs.statSync(script).isFile()) throw Error('请先选择本地 Python 脚本')
+      const version = sha(fs.readFileSync(script))
+      const next = store.change(id, { field: 'study', value: { op: 'bind', id: data.studyId, script, version } })
+      win.webContents.send('update', id)
+      return next.studies.find((study) => study.id === data.studyId)
+    }
+    case 'studyRunner':
+      return saveFile('run_study.py', fs.readFileSync(path.join(__dirname, 'study_runner.py'), 'utf8'))
+    case 'studySubmit': {
+      const project = store.get(id)
+      const study = (project.studies || []).find((item) => item.id === data.studyId)
+      if (!study?.binding) throw Error('请先绑定本地 Python 脚本')
+      const { script, version } = study.binding
+      if (!approvedScripts.has(script) && !store.jobs(id).some((job) => job.script === script))
+        throw Error('请重新选择本地 Python 脚本以确认路径')
+      if (sha(fs.readFileSync(script)) !== version) throw Error('已绑定脚本内容发生变化，请新建可区分的方案')
+      const items = studyBatch(study, project, store.jobs(id), data.retryFailed === true)
+      if (!items.length) throw Error('没有可提交的待运行项')
+      const choice = await dialog.showMessageBox(win, {
+        type: 'question', buttons: ['取消', '运行脚本'], defaultId: 0, cancelId: 0,
+        title: '提交实验方案',
+        message: '确认运行「' + study.title + '」的 ' + items.length + ' 个本地任务？',
+        detail: '项目：' + project.name + '\n脚本：' + script + '\n脚本将在当前用户权限下串行运行。',
+      })
+      if (!choice.response) return { submitted: 0 }
+      const current = store.get(id)
+      const currentStudy = (current.studies || []).find((item) => item.id === study.id)
+      const next = studyBatch(currentStudy, current, store.jobs(id), data.retryFailed === true)
+      if (JSON.stringify(items) !== JSON.stringify(next)) throw Error('实验状态已变化，请重新核对待提交项')
+      queue.enqueue(id, next)
+      return { submitted: next.length }
     }
     case 'enqueue': {
       const paths = [...new Set(data.items.filter((x) => !x.builtin).map((x) => x.script))]

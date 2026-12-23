@@ -148,6 +148,8 @@ function validateProject(p) {
     )
   )
     throw Error('表格格式无效')
+  require('./mentor.mjs').validateMentor(p.mentor)
+  require('./study.mjs').validateStudies(p.studies)
 }
 
 class Store {
@@ -207,6 +209,12 @@ class Store {
         run.excluded = !run.excluded
         break
       }
+      case 'mentor':
+        p.mentor = require('./mentor.mjs').applyMentorAction(p, value, record)
+        break
+      case 'study':
+        p.studies = require('./study.mjs').studyAction(p, value, record)
+        break
       case 'name':
       case 'directions':
       case 'manuscript':
@@ -278,6 +286,9 @@ class Store {
     const clean = {
       ...data,
       tasks: (data.tasks || []).map((task) => sanitizeTask(task, null, { restore: true })),
+      ...(data.studies ? { studies: data.studies.map((study) => ({
+        ...study, ...require('./study.mjs').normalizeStudy(study),
+      })) } : {}),
     }
     return this.save({ ...clean, id: randomUUID(), name: data.name + ' · 恢复' })
   }

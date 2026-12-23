@@ -18,8 +18,8 @@ import {
 import { Logo, useApp } from './ui'
 
 const groups = [
-  ['研究资料', ['library', 'plans']],
-  ['实验与数据', ['tasks', 'files', 'experiments', 'results']],
+  ['研究资料', ['library', 'plans', 'mentor']],
+  ['实验与数据', ['tasks', 'study', 'files', 'experiments', 'results']],
   ['论文与图表', ['plot', 'table', 'writing']],
 ]
 
@@ -89,7 +89,9 @@ export function ProjectPane({ page, nav, toggle, resize }) {
   const counts = {
     library: p.papers.length,
     plans: p.plans.filter((x) => !x.done).length,
+    mentor: p.mentor?.entries?.length || 0,
     tasks: p.tasks?.length || 0,
+    study: p.studies?.length || 0,
     experiments: p.runs.length,
     results: runs.length,
   }

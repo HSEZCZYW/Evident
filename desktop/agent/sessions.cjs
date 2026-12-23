@@ -71,6 +71,17 @@ function attachSessions(db) {
   if (!columns.some((column) => column.name === 'tools')) db.exec('ALTER TABLE agent_messages ADD COLUMN tools TEXT')
 }
 
+function recoverInterrupted(db) {
+  const rows = db.prepare("SELECT id, content, tools FROM agent_messages WHERE role='assistant' AND status IN ('pending','streaming')").all()
+  const update = db.prepare("UPDATE agent_messages SET status='error', content=?, tools=? WHERE id=?")
+  for (const row of rows) {
+    const tools = parseJson(row.tools, [])
+    const safe = Array.isArray(tools) ? tools.map((entry) => entry?.status === 'pending' ?
+      { ...entry, status: 'denied' } : entry) : []
+    update.run((row.content || '') + '\n\n应用退出，生成已中断。', JSON.stringify(safe), row.id)
+  }
+}
+
 function rowSession(row) {
   return {
     id: row.id,
@@ -257,6 +268,7 @@ function exportSession(db, projectId, sessionId) {
 
 module.exports = {
   attachSessions,
+  recoverInterrupted,
   listSessions,
   createSession,
   renameSession,

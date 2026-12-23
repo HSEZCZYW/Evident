@@ -536,6 +536,8 @@ function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
             文件与终端
           </Button>
           <Button onClick={() => analyze(task.id)}>结果分析</Button>
+          <Button onClick={() => { focusTask(task.id); go('study') }}>实验方案</Button>
+          <Button onClick={() => { focusTask(task.id); go('mentor') }}>证据复核</Button>
           <Button
             disabled={!!pending}
             onClick={() => {

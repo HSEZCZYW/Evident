@@ -1000,9 +1000,9 @@
 
 .evr-proc {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
   font-size: 10px;
   color: #aeb7c6;
   min-width: 0;
@@ -1011,9 +1011,9 @@
 .evr-proc small {
   color: #8f9aab;
   font-size: 10px;
-  white-space: nowrap;
-  flex: 0 0 auto;
+  overflow-wrap: anywhere;
 }
+.evr-proc .evr-ellipsis { max-width: 100%; }
 
 /* ------------------------------ 错误提示条 ------------------------------ */
 

@@ -1,6 +1,6 @@
 # Evident 科研工作台
 
-Evident 是 Windows x64 本地科研工作台，集成文件编辑与 SSH/SFTP、实验任务、结果分析、科研绘图、文献、研究日志和论文工具。当前 0.6.0 研究助手开发版位于 [feature/v0.6-sidechat](https://github.com/HSEZCZYW/Evident/tree/feature/v0.6-sidechat)，默认分支 `main` 仍保留 0.4.0。如果通过 GitHub 下载 ZIP，请先切换到 0.6.0 分支。
+Evident 是 Windows x64 本地科研工作台，集成文件编辑与 SSH/SFTP、实验任务、结果分析、科研绘图、文献、研究日志和论文工具。当前 0.7.0 科研导师开发版位于 [feature/v0.7-research-mentor](https://github.com/HSEZCZYW/Evident/tree/feature/v0.7-research-mentor)，0.6.0 位于 feature/v0.6-sidechat，默认分支 main 保留 0.4.0。
 
 ## 安装与换机
 
@@ -9,7 +9,7 @@ Evident 是 Windows x64 本地科研工作台，集成文件编辑与 SSH/SFTP�
 先安装 Git 和 Node.js 24（开发验证环境）。在 Windows PowerShell 中执行以下命令，确保下载包含 SideChat 的版本。首次安装需要网络连接以下载 npm 依赖和 Electron。
 
 ```powershell
-git clone -b feature/v0.6-sidechat https://github.com/HSEZCZYW/Evident.git
+git clone -b feature/v0.7-research-mentor https://github.com/HSEZCZYW/Evident.git
 cd Evident
 npm.cmd ci
 npm.cmd start
@@ -19,17 +19,17 @@ npm.cmd start
 
 如果 npm 依赖安装成功，但 Electron 下载长时间没有进度或提示安装失败，请确认网络能够访问 [Electron 官方 GitHub Releases](https://github.com/electron/electron/releases)，更换可用网络后在项目目录重新执行 `npm.cmd exec -- electron --version`。显示版本号后再运行 `npm.cmd start`。
 
-已经克隆 0.6.0 分支的用户可在原目录执行以下命令更新。若本地有自行修改的文件，请先保存修改。
+已经克隆 0.7.0 分支的用户可在原目录执行以下命令更新。若本地有自行修改的文件，请先保存修改。
 
 ```powershell
-git pull --ff-only origin feature/v0.6-sidechat
+git pull --ff-only origin feature/v0.7-research-mentor
 npm.cmd ci
 npm.cmd start
 ```
 
 ### 构建 Windows 安装包
 
-源码仓库不包含 `release/` 中的安装文件。完成依赖安装后，在 0.6.0 源码目录执行以下命令，先确认 Electron 运行文件已下载，再构建安装包。
+源码仓库不包含 `release/` 中的安装文件。完成依赖安装后，在 0.7.0 源码目录执行以下命令，先确认 Electron 运行文件已下载，再构建安装包。
 
 ```powershell
 npm.cmd exec -- electron --version
@@ -52,6 +52,21 @@ python -c "import numpy, pandas, matplotlib, sklearn; print('OK')"
 ```
 
 从旧电脑迁移时，在「项目设置」导出 `.evident` 备份，在新电脑从备份恢复，并另行复制实验目录、脚本、原始数据和 PDF。检查恢复后的文件路径及 SSH 连接，重新配置 API Key。
+
+## 0.7.0 科研导师与实验方案
+
+- **科研导师**。在实验任务中选择「证据复核」，检查种子覆盖、指标缺失、配置一致性及论文证据关联。可保存研究决策、科研原则或本地检查快照，并导出 Markdown。导师模式默认按需，伴随或简洁指导会向已配置模型提供相关原则和决策标题。另有证据复核、科研想法评估、阶段复盘三项内置技能。设计参考 [Ducktor](https://github.com/HKUSTDial/Ducktor) 的科研导师理念，Evident 实现及记录由本项目独立维护。
+- **实验方案**。先关联已有任务，确认数据集、随机种子、变体和真实脚本参数。可以在界面新建，也可用 SideChat Agent 提出方案并确认保存。保存后显示计划运行数、匹配结果、在途及失败项。选择本地可信 Python 脚本后锁定 SHA-256，按批次提交待运行项，已有结果、配置冲突和待核对记录会跳过。每批最多 100 次，本地队列串行。
+- **远程及并行批量脚本**。在实验方案导出运行清单和 run_study.py，复制到实验目录。先预览，再按已确认的资源试跑。每次尝试独立工作目录，训练脚本需要正确定位数据及独立输出。脚本成功后生成 JSONL，导入原实验任务；已有匹配成功记录可断点续跑，失败项需明确重试。
+
+```bash
+python run_study.py --manifest study-manifest.json --script train.py --output results/study-runs
+python run_study.py --manifest study-manifest.json --script train.py --output results/study-runs --execute --limit 1
+```
+
+试跑通过后可移除 --limit，按实际资源指定 --workers 及可选的 --devices 0,1。程序只执行你提供的可信脚本，不主动连接 GPU 服务器。未绑定脚本版本的导入结果标记为版本待核对。科研导师和方案记录随项目备份保存。
+
+- **GPU 监控**。文件与终端的远端 GPU 面板增加计算进程的用户名、PID、显存和运行时长。权限限制或进程已退出时显示用户未知。
 
 ## 0.6.0 研究助手 SideChat
 
@@ -81,7 +96,7 @@ SideChat 还支持 OpenAI-compatible、自定义 Base URL 和 Ollama 等本地�
 | --- | --- |
 | Ask | 询问项目、查看实验任务和队列、汇总指标、检查结果、配对比较及打开页面 |
 | Plan | 核对已有任务和结果，生成可修改的实验方案、配置建议与脚本草稿 |
-| Agent | 使用只读工具，并在工具卡片中确认后登记已有本地目录为实验任务、保存研究计划或将当前结果报告归档到实验目录 |
+| Agent | 使用只读工具，并在工具卡片中确认后登记已有本地目录为实验任务、保存实验方案、研究计划、科研导师记录或将当前结果报告归档到实验目录 |
 
 Agent 当前可操作已开放的软件工具，脚本的保存和执行、并行调度、SSH 连接、远程同步及结果导入仍需通过相应页面手动完成。登记已有实验目录时，应先在本地准备好目录。保存报告需要任务已有可用结果及本地目录或远程镜像。每次写入前检查工具卡片中的目标，再点击「确认」或「取消」。
 
@@ -233,8 +248,13 @@ npm.cmd ci
 npm.cmd start
 npm.cmd test
 node tests/sidechat.cjs
+node tests/mentor.cjs
+node tests/study.cjs
+node tests/desktop.cjs
 npm.cmd run release
 node tests/sidechat.cjs --packaged
+node tests/mentor.cjs --packaged
+node tests/study.cjs --packaged
 ```
 
-SideChat 桌面测试使用临时数据目录、内置模拟模型及独立脚本。旧版 `tests/desktop.cjs` 的部分界面定位仍需适配 0.6.0 工作台。需要单独验证 Crossref、Zotero 等联网功能时，可使用桌面和文献测试对应的可选参数。发布脚本仅输出本地安装文件。
+桌面测试使用临时数据目录、合成数据、内置模拟模型及独立脚本。需要单独验证 Crossref、Zotero 等联网功能时，可使用对应的可选参数。发布脚本仅输出本地安装文件。BibTeX 解析器固定兼容版本以移除旧的构建依赖，Monaco 的 DOMPurify 使用安全更新版本。

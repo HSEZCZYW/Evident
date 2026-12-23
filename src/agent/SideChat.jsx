@@ -71,26 +71,46 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
   const drag = useRef(null)
   const widthRef = useRef(width)
   widthRef.current = width
+  const projectRef = useRef(p.id)
+  const sessionRef = useRef(session?.id)
+  projectRef.current = p.id
+  sessionRef.current = session?.projectId === p.id ? session.id : ''
 
-  const messages = session?.messages || []
+  const messages = session?.projectId === p.id ? session.messages || [] : []
   const usage = [...messages].reverse().find((item) => item.usage)?.usage
   const lastAssistant = [...messages].reverse().find((item) => item.role === 'assistant' && item.status === 'done')
 
   async function refresh(sessionId) {
-    const boot = await invoke('agent', { id: p.id, op: 'bootstrap' })
+    const projectId = p.id
+    const boot = await invoke('agent', { id: projectId, op: 'bootstrap' })
+    if (projectRef.current !== projectId) return null
     setSettings(boot.settings)
     setSkills(boot.skills || [])
     setSessions(boot.sessions || [])
     const current = sessionId
-      ? await invoke('agent', { id: p.id, op: 'getSession', sessionId })
+      ? await invoke('agent', { id: projectId, op: 'getSession', sessionId })
       : boot.current
+    if (projectRef.current !== projectId) return null
     setSession(current)
     if (current?.mode) setMode(current.mode)
+    const streaming = current?.messages?.findLast((item) => item.role === 'assistant' && item.status === 'streaming')
+    setBusy(Boolean(streaming))
+    setRequestId(streaming?.requestId || '')
     return current
   }
 
   useEffect(() => {
-    refresh().catch((e) => setError(e?.message || String(e)))
+    setSession(null)
+    setSessions([])
+    setDraft('')
+    setSkill('')
+    setEditing('')
+    setError('')
+    setBusy(false)
+    setRequestId('')
+    refresh().catch((e) => {
+      if (projectRef.current === p.id) setError(e?.message || String(e))
+    })
   }, [p.id])
 
   useEffect(() => {
@@ -100,7 +120,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
   useEffect(() => {
     if (!window.evident?.subscribeAgent) return
     return window.evident.subscribeAgent((event) => {
-      if (!event || event.projectId !== p.id) return
+      if (!event || event.projectId !== projectRef.current || event.projectId !== p.id) return
       if (event.type === 'start') {
         setRequestId(event.requestId)
         setBusy(true)
@@ -130,6 +150,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
       }
       if (event.type === 'navigate' && onNavigate) onNavigate(event)
       if (event.type === 'done' || event.type === 'error' || event.type === 'cancelled') {
+        if (sessionRef.current && sessionRef.current !== event.sessionId) return
         setBusy(false)
         setRequestId('')
         refresh(event.sessionId).catch(() => {})
@@ -165,10 +186,13 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
     : []
 
   async function ensureSession() {
-    if (session?.id) return session
+    if (session?.projectId === p.id) return session
     const created = await invoke('agent', { id: p.id, op: 'createSession', mode })
-    setSession(created)
-    setSessions(await invoke('agent', { id: p.id, op: 'listSessions' }))
+    if (projectRef.current === p.id) {
+      setSession(created)
+      const next = await invoke('agent', { id: p.id, op: 'listSessions' })
+      if (projectRef.current === p.id) setSessions(next)
+    }
     return created
   }
 
@@ -182,6 +206,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
     setPlusOpen(false)
     try {
       const current = await ensureSession()
+      if (projectRef.current !== p.id) return
       if (replaceId) setEditing('')
       const result = await invoke('agent', {
         id: p.id,
@@ -193,14 +218,17 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
         skill,
         taskId,
       })
+      if (projectRef.current !== p.id) return
       if (result?.skill) setSkill(result.skill)
       await refresh(current.id)
       await invoke('agent', { id: p.id, op: 'savePanel', open: true, sessionId: current.id, width })
     } catch (e) {
-      setError(e?.message || String(e))
+      if (projectRef.current === p.id) setError(e?.message || String(e))
     } finally {
-      setBusy(false)
-      setRequestId('')
+      if (projectRef.current === p.id) {
+        setBusy(false)
+        setRequestId('')
+      }
     }
   }
 
@@ -275,10 +303,15 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           <button
             className="sidechat-icon"
             title="新建对话"
+            disabled={busy}
             onClick={() =>
               invoke('agent', { id: p.id, op: 'createSession', mode }).then((created) => {
+                if (projectRef.current !== p.id) return
                 setSession(created)
+                setSkill('')
+                setDraft('')
                 setHistoryOpen(false)
+                refresh(created.id).catch(() => {})
               })
             }
           >
@@ -309,6 +342,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
             <div key={item.id} className={'sidechat-history-item' + (session?.id === item.id ? ' on' : '')}>
               <button
                 className="textleft"
+                disabled={busy}
                 onClick={async () => {
                   const next = await invoke('agent', { id: p.id, op: 'getSession', sessionId: item.id })
                   setSession(next)
@@ -469,7 +503,8 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
                                 ? String(tool.result || '失败')
                                 : '已完成'}
                         </small>
-                        {tool.status === 'pending' && (
+                        {tool.status === 'pending' && item.status !== 'done' && <small>生成完成后可以确认此操作</small>}
+                        {tool.status === 'pending' && item.status === 'done' && (
                           <div className="sidechat-tool-actions">
                             <button
                               type="button"

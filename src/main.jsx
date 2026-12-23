@@ -32,6 +32,8 @@ import {
   ChartSpline,
   Keyboard,
   Copy,
+  GraduationCap,
+  ClipboardList,
 } from 'lucide-react'
 import { Context, useApp, Button, Field, Modal, Submit, Empty, invoke, date } from './ui'
 import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workbench'
@@ -42,6 +44,8 @@ import { SideChat } from './agent/SideChat'
 import { Experiments, Launch, JobDetails } from './Experiments'
 import { PlanEdit, Library, PaperEdit, Manuscript } from './Research'
 import { PlanHub, Tasks, NewTask, Discover } from './Notes'
+import { Mentor } from './Mentor'
+import { Study } from './Study'
 import { Files, Login, FileView } from './Files'
 const IDE = lazy(() => import('./IDE'))
 import { Plot } from './Plot'
@@ -59,7 +63,9 @@ const nav = [
   ['home', '工作台', LayoutDashboard, Home],
   ['library', '文献库', LibraryBig, Library],
   ['plans', '研究计划', ListChecks, PlanHub],
+  ['mentor', '科研导师', GraduationCap, Mentor],
   ['tasks', '实验任务', FolderKanban, Tasks],
+  ['study', '实验方案', ClipboardList, Study],
   ['files', '文件与终端', TerminalSquare, Files],
   ['experiments', '实验中心', FlaskConical, Experiments],
   ['results', '结果分析', ChartNoAxesCombined, Results],
