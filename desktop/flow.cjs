@@ -2,7 +2,7 @@ const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
-const { inspect, access } = require('./workspace.cjs')
+const { inspect, access, readResultRuns, sessions } = require('./workspace.cjs')
 const scheduler = require('./scheduler.cjs')
 const {
   validateWindowsName,
@@ -13,7 +13,6 @@ const {
 } = require('./sync.cjs')
 
 const watchers = new Map()
-const IMPORT_LIMIT = 12 * 1024 * 1024
 const MAX_REMOTE_HASH = 64 * 1024 * 1024
 const MAX_PLOT_BYTES = 64 * 1024 * 1024
 const sha = (buf) => createHash('sha256').update(buf).digest('hex')
@@ -40,22 +39,6 @@ function insideDir(root, file) {
   }
   const back = path.relative(norm(root), norm(file))
   return Boolean(back) && !back.startsWith('..') && !path.isAbsolute(back)
-}
-
-function mirrorStored(task, relative) {
-  if (!task || !task.mirror || !relative) return ''
-  if (Array.isArray(task.mirrorFiles)) {
-    const entry = task.mirrorFiles.find((item) => item && item.relative === relative)
-    if (entry) {
-      if (typeof entry.stored !== 'string' || !entry.stored || entry.stored.includes('\0')) return ''
-      const parts = entry.stored.split('/')
-      if (!parts.every((part) => part && part !== '.' && part !== '..')) return ''
-      return path.join(task.mirror, ...parts)
-    }
-  }
-  const parts = relative.split('/')
-  if (!parts.every((part) => part && part !== '.' && part !== '..')) return ''
-  return path.join(task.mirror, ...parts)
 }
 
 async function ensureDir(dir) {
@@ -261,7 +244,7 @@ function safeResultSource(task, file) {
   return file
 }
 
-async function fingerprintResults(task, projectId) {
+async function fingerprintResults(task, projectId, summary, runs) {
   const files = []
   if (!task) return files
   const addLocal = async (physical, logical, name, sizeHint) => {
@@ -271,6 +254,23 @@ async function fingerprintResults(task, projectId) {
     } catch {
       if (Number.isFinite(sizeHint)) files.push({ path: logical, name, size: sizeHint })
     }
+  }
+  const session = sessions.get(projectId)
+  if (task.remote && session?.sftp && session.name === task.remote && !summary?.offline) {
+    const listing = summary || await inspect(task.path, task.remote, projectId)
+    const acc = access(task.remote, projectId)
+    const imported = runs && new Set(runs.filter((r) => r.taskId === task.id && r.sourceHash).map((r) => r.sourcePath || r.source))
+    for (const item of listing.items) {
+      if (!isResultName(item.name) || item.remote === '') continue
+      const entry = { path: item.path, sourcePath: item.sourcePath, name: item.name, size: item.size }
+      if (imported && !imported.has(entry.path) && !imported.has(entry.sourcePath)) continue
+      try {
+        const info = await hashRemote(acc, item.path)
+        if (info) Object.assign(entry, info)
+      } catch {}
+      files.push(entry)
+    }
+    return files
   }
   if (task.remote && task.mirror && fs.existsSync(task.mirror)) {
     const indexed = Array.isArray(task.mirrorFiles) ? task.mirrorFiles : []
@@ -287,29 +287,17 @@ async function fingerprintResults(task, projectId) {
       }
       return files
     }
-    const summary = await inspect(task.mirror, '', projectId)
-    for (const item of summary.items.filter((f) => isResultName(f.name))) {
+    const listing = await inspect(task.mirror, '', projectId)
+    for (const item of listing.items.filter((f) => isResultName(f.name))) {
       await addLocal(item.path, safeResultSource(task, item.path), item.name, item.size)
     }
     return files
   }
-  if (task.remote) {
-    const summary = await inspect(task.path, task.remote, projectId)
-    const acc = access(task.remote, projectId)
-    for (const item of summary.items.filter((f) => isResultName(f.name))) {
-      const entry = { path: safeResultSource(task, item.path), name: item.name, size: item.size }
-      try {
-        const info = await hashRemote(acc, item.path)
-        if (info) Object.assign(entry, info)
-      } catch {}
-      files.push(entry)
-    }
-    return files
-  }
+  if (task.remote) return files
   const root = task.path
   if (!root) return files
-  const summary = await inspect(root, '', projectId)
-  for (const item of summary.items.filter((f) => isResultName(f.name))) {
+  const listing = summary || await inspect(root, '', projectId)
+  for (const item of listing.items.filter((f) => isResultName(f.name))) {
     await addLocal(item.path, safeResultSource(task, item.path), item.name, item.size)
   }
   return files
@@ -326,7 +314,7 @@ function staleImports(task, runs, files) {
     if (typeof run.source === 'string' && run.source) keys.push(run.source)
     for (const key of keys) {
       const prev = latest.get(key)
-      if (!prev || String(prev.at || '') < String(run.at || '')) latest.set(key, run)
+      if (!prev || String(prev.at || '') <= String(run.at || '')) latest.set(key, run)
     }
   }
   const stale = []
@@ -457,46 +445,6 @@ async function saveReport(task, text, name) {
     if (e.code !== 'ENOENT') throw e
   }
   return writeFresh(file, Buffer.from(text === undefined || text === null ? '' : String(text), 'utf8'))
-}
-
-async function importTaskCsv(task, projectId, file) {
-  if (!task) throw Error('找不到任务')
-  if (typeof file !== 'string' || !file.trim()) throw Error('文件路径无效')
-  if (isPlotConfig(path.basename(file)) || isPlotConfig(path.posix.basename(file)))
-    throw Error('绘图配置文件不是实验结果')
-  const logical = safeResultSource(task, file)
-  let localFile = ''
-  if (task.mirror) {
-    if (insideDir(task.mirror, file)) localFile = file
-    else if (task.remote) {
-      const rel = remoteRelative(task.path, file)
-      if (rel) {
-        const candidate = mirrorStored(task, rel)
-        if (candidate && fs.existsSync(candidate)) localFile = candidate
-      }
-    }
-  }
-  const actual = localFile || file
-  const useRemote = Boolean(task.remote && !localFile)
-  const remote = useRemote ? task.remote : ''
-  const { call, paths } = access(remote, projectId)
-  const info = await call('stat', actual)
-  if (!info || !info.isFile()) throw Error('请选择结果文件')
-  if (Number(info.size) > IMPORT_LIMIT) throw Error('文件过大，请下载后打开')
-  const raw = await call('readFile', actual)
-  const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
-  const text = bytes.toString('utf8').replace(/^\uFEFF/, '')
-  const sourceHash = sha(bytes)
-  const { parseRuns } = require('./domain.mjs')
-  const importedAt = new Date().toISOString()
-  return parseRuns(text, paths.basename(actual)).map((r) => ({
-    ...r,
-    source: (remote || '') + logical,
-    sourcePath: logical,
-    sourceHash,
-    importedAt,
-    taskId: r.taskId ?? task.id,
-  }))
 }
 
 async function autoDiscover(store, projectId, root, options = {}) {
@@ -636,7 +584,7 @@ async function flow(data, { store, win }) {
     }
     case 'inspectTask': {
       const summary = await inspectTask(task, id)
-      const files = await fingerprintResults(task, id)
+      const files = await fingerprintResults(task, id, summary, project.runs)
       const stale = staleImports(task, project.runs, files)
       let history = {}
       try {
@@ -648,7 +596,7 @@ async function flow(data, { store, win }) {
     case 'fingerprint':
       return fingerprintResults(task, id)
     case 'stale': {
-      const files = await fingerprintResults(task, id)
+      const files = await fingerprintResults(task, id, null, project.runs)
       return { files, stale: staleImports(task, project.runs, files) }
     }
     case 'checkRemote':
@@ -662,7 +610,8 @@ async function flow(data, { store, win }) {
     case 'saveReport':
       return saveReport(task, data.text, data.name)
     case 'importCsv':
-      return importTaskCsv(task, id, data.file)
+      if (!task) throw Error('找不到任务')
+      return readResultRuns(data.file, undefined, id, task)
     default:
       throw Error('无效流程操作')
   }

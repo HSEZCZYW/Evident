@@ -179,3 +179,31 @@ export function studyManifest(study) {
     kind: study.kind, datasetArgument: study.datasetArgument, version: study.binding?.version || null },
     runs: expandStudy(study) }
 }
+
+export function studyImportRows(batch, project) {
+  if (!batch.some((row) => row.attemptPath || (row.row && row.studyId))) return batch
+  const attempts = new Map((project.runs || []).filter((run) => run.attemptPath).map((run) => [run.attemptPath, run]))
+  const studies = new Map((project.studies || []).map((study) => [study.id, study]))
+  const taskIds = new Set((project.tasks || []).map((task) => task.id))
+  const plans = new Map()
+  const fields = (run) => JSON.stringify([
+    run.studyId, key(run), run.version, run.command,
+    Object.entries(run.params || {}).sort(), Object.entries(run.metrics).sort(),
+  ])
+  return batch.filter((row) => {
+    if (!row.attemptPath && !(row.row && row.studyId)) return true
+    const previous = attempts.get(row.attemptPath)
+    if (previous) {
+      if (fields(previous) !== fields(row)) throw Error('同一次运行尝试的任务或结果不一致')
+      return false
+    }
+    const study = studies.get(row.studyId)
+    if (!study || study.taskId !== row.taskId || !taskIds.has(row.taskId))
+      throw Error('请将方案结果导入原实验任务和方案所在的项目')
+    if (!plans.has(study.id)) plans.set(study.id, new Map(expandStudy(study).map((run) => [key(run), run.params])))
+    const params = plans.get(study.id).get(key(row))
+    if (!params || !studyParamsEqual(params, row.params)) throw Error('导入结果与原实验方案的运行范围或参数不一致')
+    if (row.attemptPath) attempts.set(row.attemptPath, row)
+    return true
+  })
+}

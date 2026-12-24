@@ -84,6 +84,8 @@ function parseRow(row, index, file) {
   if (!row || typeof row !== 'object') throw Error('记录格式错误')
   const aliases = {
     taskid: 'taskId',
+    studyid: 'studyId',
+    attemptpath: 'attemptPath',
     dataset: 'dataset',
     data: 'dataset',
     数据集: 'dataset',
@@ -112,6 +114,12 @@ function parseRow(row, index, file) {
   const dataset = String(fields.dataset ?? '').trim()
   if (fields.taskId != null && !['string', 'number'].includes(typeof fields.taskId))
     throw Error('taskId 须为字符串或数字')
+  const studyId = String(fields.studyId ?? '').trim()
+  const attemptPath = String(fields.attemptPath ?? '').trim()
+  if (studyId && (!String(fields.taskId ?? '').trim() || typeof fields.studyId !== 'string'))
+    throw Error('方案结果必须包含原任务和实验方案编号')
+  if (attemptPath && (!studyId || !/^[a-f0-9]{64}\/attempt-[a-f0-9]{32}$/.test(attemptPath)))
+    throw Error('方案运行尝试路径无效')
   const method = String(fields.method ?? '').trim()
   const seed = String(fields.seed ?? '').trim()
   if (!dataset || !method || !seed) throw Error('缺少 dataset、method 或 seed')
@@ -133,6 +141,8 @@ function parseRow(row, index, file) {
   )
   return {
     ...(Object.hasOwn(fields, 'taskId') ? { taskId: String(fields.taskId ?? '').trim() } : {}),
+    ...(studyId ? { studyId } : {}),
+    ...(attemptPath ? { attemptPath } : {}),
     dataset,
     method,
     seed,

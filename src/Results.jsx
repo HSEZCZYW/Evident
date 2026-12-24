@@ -48,6 +48,7 @@ import {
   TASK_STATUSES,
 } from '../desktop/domain.mjs'
 import { compareSeeds, figure, ablation, analysisReport } from '../desktop/comparison.mjs'
+import { studyImportRows } from '../desktop/study.mjs'
 import Papa from 'papaparse'
 
 const colors = ['#77a8fe', '#83c995', '#efa56e', '#e6c363', '#bd98f4', '#56bec4']
@@ -68,7 +69,14 @@ export function Import({ data }) {
   const defaults =
     bind === 'auto' ? batch.map((r) => ({ ...r, taskId: r.taskId ?? current })) : batch
   const prepared = prepareImport(defaults, bind === 'auto' ? null : bind, runs)
-  const tagged = prepared.tagged
+  let tagged = []
+  let studyError = ''
+  try {
+    tagged = studyImportRows(prepared.tagged, p)
+  } catch (err) {
+    studyError = err.message
+  }
+  const studyOnly = batch.length > 0 && batch.every((row) => row.studyId)
   const keys = new Set(runs.map(key))
   const overlaps = tagged.filter((x) => keys.has(key(x))).length
   const sample =
@@ -81,6 +89,7 @@ export function Import({ data }) {
           tone="drop"
           onClick={async () => {
             set([])
+            setBind('auto')
             const rows = await invoke('import')
             if (rows) set(rows)
           }}
@@ -106,7 +115,7 @@ export function Import({ data }) {
             <h3>
               {batch.length} 条记录 · {unique(batch.map((r) => r.dataset)).length} 个数据集
             </h3>
-            <Field label="关联实验任务">
+            {studyOnly ? <p>方案结果关联原实验任务和方案。</p> : <Field label="关联实验任务">
               <Select
                 value={bind}
                 items={[
@@ -121,11 +130,14 @@ export function Import({ data }) {
                 ]}
                 onChange={(e) => setBind(e.target.value)}
               />
-            </Field>
+            </Field>}
             <p>
-              统计按任务、数据集、方法和种子区分，多任务同键合法。默认保留记录自带的任务，普通无任务记录归入当前任务，也可显式解绑或更换任务。相同组合的最新记录参与统计。
-              此次将更新 {overlaps} 条，历史记录保留在实验中心。
+              {studyOnly ? '已导入的运行尝试保留原记录和排除状态。' :
+                '统计按任务、数据集、方法和种子区分。默认保留已有任务，其余关联当前任务。'}
+              {!studyError && <> 本次导入 {tagged.length} 条，其中 {overlaps} 条更新已有结果。</>}
+              {!studyError && tagged.length < batch.length && <> 已导入的 {batch.length - tagged.length} 条将跳过。</>}
             </p>
+            {studyError && <p className="error" role="alert">{studyError}</p>}
             {prepared.conflict && (
               <p className="error">
                 重新绑定任务后存在重复的“任务 + 数据集 + 方法 + 种子”组合，已阻止导入。请调整关联任务或先在实验中心处理原记录。
@@ -158,14 +170,15 @@ export function Import({ data }) {
       </div>
       <Submit
         label="确认导入"
-        disabled={!batch.length || prepared.conflict}
+        disabled={!tagged.length || prepared.conflict || !!studyError}
         onClick={async () => {
-          if (prepared.conflict) return
-          await change('append', prepared.tagged)
-          select(prepared.tagged[0].dataset)
+          if (!tagged.length || prepared.conflict || studyError) return
+          const response = await change('append', tagged)
+          if (!response) return
+          select(tagged[0].dataset)
           focusTask(prepared.focus)
           go('results')
-          toast('已导入 ' + batch.length + ' 条实验记录')
+          toast('已导入 ' + (response.project.runs.length - p.runs.length) + ' 条实验记录')
         }}
       />
     </Modal>
@@ -639,7 +652,10 @@ export function Trace({ data }) {
   )
 }
 export function RunInfo({ data: r }) {
-  const { change, close, open, toast } = useApp()
+  const { p, jobs, change, close, open, toast } = useApp()
+  const task = (p.tasks || []).find((item) => item.id === r.taskId)
+  const study = (p.studies || []).find((item) => item.id === r.studyId)
+  const job = jobs.find((item) => item.id === r.jobId)
   return (
     <Modal title="实验记录" wide>
       <div className="stack">
@@ -649,6 +665,8 @@ export function RunInfo({ data: r }) {
         <p>
           {date(r.at)} · {r.source} {r.row ? ' · 第 ' + r.row + ' 条记录' : ''}
         </p>
+        {r.taskId && <small>实验任务 · {task?.title || r.taskId}</small>}
+        {r.studyId && <small>实验方案 · {study?.title || r.studyId}</small>}
         <div className="pairlist">
           {Object.entries(r.metrics).map(([k, v]) => (
             <div key={k}>
@@ -662,6 +680,9 @@ export function RunInfo({ data: r }) {
           {JSON.stringify(r.params || {}, null, 2)}
           {r.command && '\n\n' + r.command}
           {r.version && '\n\n版本 / SHA-256\n' + r.version}
+          {r.sourceHash && '\n\n来源文件 SHA-256\n' + r.sourceHash}
+          {r.attemptPath && '\n\n批量输出目录下的运行日志路径\n' + r.attemptPath}
+          {r.importedAt && '\n\n导入时间\n' + r.importedAt}
           {r.environment && '\n' + r.environment}
         </Code>
         {r.raw && (
@@ -672,6 +693,7 @@ export function RunInfo({ data: r }) {
         )}
         <p>排除后，相同方法、数据集与种子的上一个可用版本自动参与统计。</p>
         <div className="row wrap">
+          {job && <Button onClick={() => open('job', job)}>查看运行日志</Button>}
           <Button
             icon={r.excluded ? Undo2 : EyeOff}
             onClick={async () => {

@@ -197,7 +197,9 @@ class Store {
         break
       case 'append': {
         const { checkMetrics } = domain()
-        for (const item of value) {
+        const rows = require('./study.mjs').studyImportRows(value, p)
+        if (!rows.length && value.length) return p
+        for (const item of rows) {
           checkMetrics(item.metrics)
           p.runs.push(record(item))
         }

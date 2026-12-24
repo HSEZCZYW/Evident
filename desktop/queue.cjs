@@ -118,6 +118,7 @@ class Queue {
             code === 0 ? resolve(output) : reject(Error('进程退出码 ' + code)),
           )
         })
+        if (sha(readFileSync(script)) !== job.version) throw Error('脚本在运行期间发生变化，结果未登记')
         const metrics = checkMetrics(JSON.parse(stdout.trim().split(/\r?\n/).at(-1)))
         result = record({
           script,

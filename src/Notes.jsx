@@ -262,12 +262,11 @@ export function NewTask({ data }) {
 }
 
 function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
-  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask, watchSeq, taskTab, setTaskTab } = useApp()
+  const { p, change, open, files, toast, plot, analyze, go, jobs, focusTask, taskTab, setTaskTab } = useApp()
   const tab = taskTab || 'task'
   const view = (next) => setTaskTab(next)
   const [draft, edit] = useState('')
   const [writing, write] = useState(false)
-  const [stale, setStale] = useState([])
   const [remoteInfo, setRemote] = useState(null)
   const [syncMin, setSync] = useState(
     task.syncMinutes == null ? '' : String(task.syncMinutes),
@@ -289,6 +288,7 @@ function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
   const rootFile = offline ? task.mirror || file : file
   const rootRemote = offline ? '' : remote
   const items = summary?.items || []
+  const stale = summary?.stale || []
   const reports = items.filter(
     (x) => /\.md$/i.test(x.name) && !/^(task|plan|任务说明)\.md$/i.test(x.name),
   )
@@ -322,18 +322,7 @@ function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
   const done = status === 'done'
   useEffect(() => {
     focusTask(task.id)
-    let cancel = false
-    flow(p.id, 'stale', { taskId: task.id })
-      .then((r) => {
-        if (!cancel) setStale(r?.stale || [])
-      })
-      .catch(() => {
-        if (!cancel) setStale([])
-      })
-    return () => {
-      cancel = true
-    }
-  }, [task.id, summary?.items?.length, watchSeq])
+  }, [task.id])
   async function run(key, fn) {
     if (busyRef.current) return
     busyRef.current = key
@@ -602,7 +591,7 @@ function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
       )}
       {!!stale.length && (
         <div className="error">
-          源文件已更新，请重新导入：{stale.map((f) => f.name).join('、')}
+          当前文件与已导入版本不同，请核对后重新导入：{stale.map((f) => f.name).join('、')}
         </div>
       )}
       {pendingConfig && (

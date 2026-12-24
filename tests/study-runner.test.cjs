@@ -4,12 +4,13 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-const { sha } = require('../desktop/store.cjs')
+const { Store, sha } = require('../desktop/store.cjs')
 const { parseRuns } = require('../desktop/domain.mjs')
 const { normalizeStudy, studyManifest, studyProgress } = require('../desktop/study.mjs')
 
-test('批量脚本预览、并行隔离、失败补跑、结果导入与版本保护', () => {
+test('批量脚本预览、并行隔离、失败补跑、结果导入与版本保护', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-study-runner-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const script = path.join(dir, 'synthetic.py')
   fs.writeFileSync(script, [
     'import argparse, json, os, pathlib',
@@ -26,11 +27,17 @@ test('批量脚本预览、并行隔离、失败补跑、结果导入与版本�
     'pathlib.Path("output.txt").write_text(a.dataset)',
     'print(json.dumps({"ACC": 0.5 + a.weight / 10 + a.seed / 100}))',
   ].join('\n'))
-  const study = { ...normalizeStudy({
+  const store = new Store(':memory:')
+  t.after(() => store.db.close())
+  const id = store.list()[0].id
+  store.change(id, { field: 'tasks', value: [{ id: 'task-a', title: '远端合成任务', path: '/demo', remote: 'fixture' }] })
+  const plan = normalizeStudy({
     title: '测试并行', taskId: 'task-a', kind: 'ablation', datasetArgument: 'dataset',
     datasets: [{ name: 'Demo', seeds: ['1', '2'] }],
     variants: [{ method: 'Full', params: { weight: 1 } }, { method: 'Drop', params: { weight: 0 } }],
-  }), id: 'study-a', binding: { script, version: sha(fs.readFileSync(script)) } }
+  })
+  const saved = store.change(id, { field: 'study', value: { op: 'add', study: plan } }).studies[0]
+  const study = { ...saved, binding: { script, version: sha(fs.readFileSync(script)) } }
   const manifest = path.join(dir, 'study-manifest.json')
   fs.writeFileSync(manifest, JSON.stringify(studyManifest(study)))
   const output = path.join(dir, 'results')
@@ -48,7 +55,8 @@ test('批量脚本预览、并行隔离、失败补跑、结果导入与版本�
   assert.match(first.stdout, /Verified 3 \/ 4/)
   const firstFile = exports()[0]
   const firstContent = fs.readFileSync(path.join(output, firstFile), 'utf8')
-  assert.equal(parseRuns(firstContent, firstFile).length, 3)
+  const partial = parseRuns(firstContent, firstFile)
+  assert.equal(partial.length, 3)
   const second = run('--execute')
   assert.equal(second.status, 2, second.stderr)
   assert.match(second.stdout, /0 selected/)
@@ -60,6 +68,21 @@ test('批量脚本预览、并行隔离、失败补跑、结果导入与版本�
     .find((rows) => rows.length === 4)
   assert.ok(complete)
   assert.equal(studyProgress(study, { runs: complete }, []).counts.done, 4)
+  assert.throws(() => store.change(id, { field: 'append', value: [{ ...complete[0], taskId: 'different-task' }] }), /原实验任务/)
+  assert.throws(() => store.change(id, { field: 'append', value: [{ ...complete[0], seed: '9' }] }), /运行范围/)
+  assert.equal(store.get(id).runs.length, 0)
+  const initial = store.change(id, { field: 'append', value: partial }).runs
+  store.change(id, { field: 'exclude', value: initial[0].id })
+  const resumed = store.change(id, { field: 'append', value: complete }).runs
+  assert.equal(resumed.length, 4, '累计结果只追加补跑成功的记录')
+  assert.ok(resumed.every((row) => row.studyId === study.id && row.taskId === study.taskId))
+  assert.equal(resumed[0].id, initial[0].id)
+  assert.equal(resumed[0].excluded, true)
+  assert.ok(resumed.every((row) => fs.existsSync(path.join(output, row.attemptPath, 'stdout.log'))))
+  assert.equal(studyProgress(saved, { runs: resumed }, []).counts.recorded, 3)
+  assert.throws(() => store.change(id, { field: 'append', value: [{ ...complete[0], metrics: { ACC: 0.99 } }] }), /同一次运行尝试/)
+  const restored = store.restore(JSON.stringify({ schema: 1, data: store.get(id) }))
+  assert.deepEqual(restored.runs, resumed)
   const attempts = fs.readdirSync(output, { withFileTypes: true }).filter((entry) => entry.isDirectory())
     .flatMap((entry) => fs.readdirSync(path.join(output, entry.name)).filter((name) => name.startsWith('attempt-')))
   assert.equal(attempts.length, 5)

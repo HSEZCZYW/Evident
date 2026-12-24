@@ -109,3 +109,31 @@ test('队列执行真实 Python 子进程，失败不入表，后续任务继续
   assert.equal(store.get(id).runs.length, 2)
   assert.equal(store.get(id).runs[0].metrics.result, 0.1)
 })
+
+test('脚本运行期间内容变化时保留失败日志，不写入旧版本结果', { timeout: 15000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-queue-version-'))
+  const script = path.join(dir, 'version.py')
+  fs.writeFileSync(script, [
+    'from pathlib import Path',
+    'with Path(__file__).open("a", encoding="utf-8") as output:',
+    '    output.write("\\n# changed during run")',
+    'print(\'{"ACC": 0.75}\')',
+  ].join('\n'))
+  const store = new Store(':memory:')
+  t.after(() => {
+    store.db.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  })
+  const id = store.list()[0].id
+  const job = await new Promise((resolve) => {
+    const queue = new Queue(store, () => {
+      const [current] = store.jobs(id)
+      if (current.finished) resolve(current)
+    })
+    queue.enqueue(id, [{ script, seed: '1', dataset: 'Demo', method: 'Full', params: {} }])
+  })
+  assert.equal(job.status, 'failed')
+  assert.match(job.error, /运行期间/)
+  assert.match(job.log, /ACC/)
+  assert.equal(store.get(id).runs.length, 0)
+})

@@ -11,12 +11,17 @@ fs.mkdirSync(task, { recursive: true })
 const script = path.join(task, 'train.py')
 fs.writeFileSync(script, [
   'import argparse, json',
+  'from pathlib import Path',
   'p = argparse.ArgumentParser()',
   'p.add_argument("--seed", type=int, required=True)',
   'p.add_argument("--dataset", required=True)',
   'p.add_argument("--weight", type=float, required=True)',
   'a = p.parse_args()',
   'assert a.dataset == "Demo"',
+  'marker = Path("first-failure")',
+  'if a.seed == 2 and a.weight == 0 and not marker.exists():',
+  '    marker.touch()',
+  '    raise RuntimeError("synthetic first attempt failure")',
   'print(json.dumps({"score": 0.5 + a.weight / 10 + a.seed / 100}))',
 ].join('\n'))
 const packaged = process.argv.includes('--packaged')
@@ -61,11 +66,25 @@ const packaged = process.argv.includes('--packaged')
     await page.getByRole('button', { name: '提交下一批（4）', exact: true }).click()
     await page.waitForFunction(async (id) => {
       const state = await window.evident.request('refresh', { id })
-      return state.jobs.length === 4 && state.jobs.every((job) => job.status === 'done')
+      return state.jobs.length === 4 && state.jobs.every((job) => ['done', 'failed'].includes(job.status))
+    }, id, { timeout: 25000 })
+    await page.getByRole('button', { name: '失败或中断 1', exact: true }).waitFor()
+    const first = await page.evaluate((id) => window.evident.request('refresh', { id }), id)
+    assert.equal(first.project.runs.length, 3)
+    assert.ok(await page.getByRole('button', { name: '提交下一批（0）' }).isDisabled())
+    await page.getByLabel('同时重试失败项').check()
+    await page.getByRole('button', { name: '提交下一批（1）', exact: true }).click()
+    await page.waitForFunction(async (id) => {
+      const state = await window.evident.request('refresh', { id })
+      return state.jobs.length === 5 && state.jobs.filter((job) => job.status === 'done').length === 4
     }, id, { timeout: 25000 })
     await page.waitForFunction(() => document.querySelector('.study-counts')?.textContent.includes('已匹配并验证版本4'))
     const state = await page.evaluate((id) => window.evident.request('refresh', { id }), id)
     assert.equal(state.project.runs.length, 4)
+    assert.deepEqual(state.project.runs.slice(0, 3), first.project.runs)
+    assert.equal(state.jobs.at(0).seed, '2')
+    assert.equal(state.jobs.at(0).method, 'Drop')
+    assert.match(state.jobs.find((job) => job.status === 'failed').log, /synthetic first attempt failure/)
     assert.ok(state.project.runs.every((run) => run.studyId === state.project.studies[0].id &&
       run.taskId === state.project.studies[0].taskId && run.params.dataset === 'Demo'))
     assert.ok(await page.getByRole('button', { name: '提交下一批（0）' }).isDisabled())

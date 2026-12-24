@@ -107,9 +107,12 @@ def read_success(folder, key, row, version):
         raise ValueError("Invalid saved record; inspect it before resuming")
     if (record.get("version") != version or record.get("params") != row["params"]
             or any(record.get(name) != row[name] for name in ("taskId", "dataset", "method", "seed"))
+            or record.get("studyId", row["studyId"]) != row["studyId"]
             or not valid_metrics(record.get("metrics"))):
         raise ValueError("Saved record does not match the effective experiment configuration")
-    return record
+    if "attemptPath" in record and not re.fullmatch(re.escape(key) + r"/attempt-[a-f0-9]{32}", record["attemptPath"]):
+        raise ValueError("Saved attempt path does not match the run")
+    return {**record, "studyId": row["studyId"]}
 
 
 def read_metrics(file):
@@ -156,8 +159,9 @@ def execute_run(row, key, root, script, version, timeout, devices, retry_failed)
         if file_hash(script) != version:
             raise ValueError("Script changed during execution")
         metrics = read_metrics(attempt / "stdout.log")
-        record = {name: row[name] for name in ("taskId", "dataset", "method", "seed", "params")}
-        record.update(metrics=metrics, version=version, command=shlex.join(args))
+        record = {name: row[name] for name in ("taskId", "studyId", "dataset", "method", "seed", "params")}
+        record.update(metrics=metrics, version=version, command=shlex.join(args),
+                      attemptPath=attempt.relative_to(root).as_posix())
         envelope = {"key": key, "hash": digest(record), "record": record}
         temp = attempt / "success.json"
         temp.write_text(canonical(envelope), encoding="utf-8")
@@ -226,10 +230,16 @@ def main():
     records = [record for row, key in work if (record := read_success(run_directory(root, key), key, row, version)) is not None]
     if records:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        export = root / ("results-" + stamp + "-" + uuid.uuid4().hex[:8] + ".jsonl")
-        with export.open("x", encoding="utf-8") as stream:
-            for record in records:
-                stream.write(canonical(record) + "\n")
+        export = root / ("results-" + stamp + "-" + uuid.uuid4().hex + ".jsonl")
+        temp = export.with_suffix(".tmp")
+        stream = temp.open("x", encoding="utf-8")
+        try:
+            with stream:
+                for record in records:
+                    stream.write(canonical(record) + "\n")
+            os.replace(temp, export)
+        finally:
+            temp.unlink(missing_ok=True)
         print("Import verified results into the original Evident task:", export)
     print(f"Verified {len(records)} / {len(runs)} runs. Incomplete attempts remain available for inspection.")
     return 0 if len(records) == len(runs) else 2

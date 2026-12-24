@@ -210,6 +210,37 @@ async function inspect(root, remote, id) {
   await visit(root, 0)
   return summarizeItems(items, read)
 }
+
+async function readResultRuns(file, remote, id, task, taskId = task?.id) {
+  if (typeof file !== 'string' || !file.trim()) throw Error('文件路径无效')
+  if (isPlotConfig(path.basename(file)) || isPlotConfig(path.posix.basename(file)))
+    throw Error('绘图配置文件不是实验结果')
+  const requested = typeof remote === 'string' ? remote : undefined
+  const server = requested ?? (task?.remote || '')
+  const session = sessions.get(id)
+  let localFile = ''
+  if (task?.mirror && !requested && inside(task.mirror, file)) localFile = file
+  else if (task?.mirror && server && server === task.remote && (!session?.sftp || session.name !== server)) {
+    const candidate = mirrorStored(task, remoteRelative(task.path, file))
+    if (candidate && (await fs.stat(candidate).catch(() => null))?.isFile()) localFile = candidate
+  }
+  const actual = localFile || file
+  const { call, paths } = access(localFile ? '' : server, id)
+  const info = await call('stat', actual)
+  if (!info.isFile()) throw Error('请选择结果文件')
+  if (Number(info.size) > IMPORT_LIMIT) throw Error('文件过大，请下载后打开')
+  const bytes = Buffer.from(await call('readFile', actual))
+  const sourcePath = localFile ? mirrorResultSource(task, localFile) : file
+  const sourceRemote = localFile ? (sourcePath === localFile ? '' : task.remote) : server
+  const source = sourceRemote + sourcePath
+  const sourceHash = createHash('sha256').update(bytes).digest('hex')
+  const importedAt = new Date().toISOString()
+  const text = bytes.toString('utf8').replace(/^\uFEFF/, '')
+  const { parseRuns } = require('./domain.mjs')
+  return parseRuns(text, paths.basename(actual)).map((row) => ({
+    ...row, source, sourcePath, sourceHash, importedAt, taskId: row.taskId ?? taskId,
+  }))
+}
 async function workspace(data, { store, dialog, win, shell }) {
   const { id, op, remote, file } = data
   const session = sessions.get(id)
@@ -250,61 +281,8 @@ async function workspace(data, { store, dialog, win, shell }) {
     return
   }
   if (op === 'results') {
-    if (typeof file !== 'string' || !file.trim()) throw Error('文件路径无效')
-    if (isPlotConfig(path.basename(file)) || isPlotConfig(path.posix.basename(file)))
-      throw Error('绘图配置文件不是实验结果')
-    let task = null
-    if (data.taskId && store) {
-      try {
-        task = (store.get(id).tasks || []).find((item) => item && item.id === data.taskId) || null
-      } catch {}
-    }
-    let logical = file
-    if (task && (task.mirror || (Array.isArray(task.mirrorFiles) && task.mirrorFiles.length))) {
-      try {
-        logical = mirrorResultSource(task, file)
-      } catch (e) {
-        if (e && e.code !== 'MODULE_NOT_FOUND') throw e
-      }
-    }
-    let localFile = ''
-    if (task && task.mirror) {
-      if (inside(task.mirror, file)) localFile = file
-      else if (task.remote) {
-        const rel = remoteRelative(task.path, file)
-        if (rel) {
-          const candidate = mirrorStored(task, rel)
-          if (candidate && (await fs.stat(candidate).catch(() => null))?.isFile()) localFile = candidate
-        }
-      }
-    }
-    const actual = localFile || file
-    const effectiveRemote = localFile
-      ? ''
-      : typeof remote === 'string'
-        ? remote
-        : task && task.remote
-          ? task.remote
-          : ''
-    const useRemote = Boolean(effectiveRemote)
-    const { call, paths } = access(useRemote ? effectiveRemote : '', id)
-    const info = await call('stat', actual)
-    if (!info.isFile()) throw Error('请选择结果文件')
-    if (Number(info.size) > IMPORT_LIMIT) throw Error('文件过大，请下载后打开')
-    const raw = await call('readFile', actual)
-    const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
-    const text = bytes.toString('utf8').replace(/^\uFEFF/, '')
-    const sourceHash = createHash('sha256').update(bytes).digest('hex')
-    const { parseRuns } = require('./domain.mjs')
-    const importedAt = new Date().toISOString()
-    return parseRuns(text, paths.basename(actual)).map((r) => ({
-      ...r,
-      source: (useRemote ? effectiveRemote : '') + logical,
-      sourcePath: logical,
-      sourceHash,
-      importedAt,
-      taskId: r.taskId ?? data.taskId,
-    }))
+    const task = data.taskId && (store.get(id).tasks || []).find((item) => item.id === data.taskId)
+    return readResultRuns(file, remote, id, task, data.taskId)
   }
   const { list, read, call, paths, io } = access(remote, id)
   switch (op) {
@@ -445,4 +423,4 @@ async function workspace(data, { store, dialog, win, shell }) {
       throw Error('无效文件操作')
   }
 }
-module.exports = { workspace, connect, stop, access, inspect, summarizeItems, sessions }
+module.exports = { workspace, connect, stop, access, inspect, readResultRuns, summarizeItems, sessions }
