@@ -1,13 +1,13 @@
 # Evident 科研工作台
 
-> **最新开发版 v0.6.0（SideChat）**
+> **最新开发版 v0.7.0（科研导师与实验方案）**
 >
-> 当前默认分支 main 保留 v0.4.0。要使用最新科研助手、消融与参数敏感性技能，请切换到 [feature/v0.6-sidechat](https://github.com/HSEZCZYW/Evident/tree/feature/v0.6-sidechat)，阅读 [最新版安装与使用说明](https://github.com/HSEZCZYW/Evident/blob/feature/v0.6-sidechat/README.md)。
+> v0.7.0 加入科研导师、实验方案、可续跑的批量脚本，以及远端 GPU 进程归属。请切换到 [feature/v0.7-research-mentor](https://github.com/HSEZCZYW/Evident/tree/feature/v0.7-research-mentor)，查看 [最新版安装与使用说明](https://github.com/HSEZCZYW/Evident/blob/feature/v0.7-research-mentor/README.md)。默认分支 main 保留 v0.4.0，v0.6.0 可在 [SideChat 分支](https://github.com/HSEZCZYW/Evident/tree/feature/v0.6-sidechat) 查看。
 >
 > Windows x64 电脑预先安装 Git 和 Node.js 24，在 PowerShell 中执行：
 >
 > ```powershell
-> git clone -b feature/v0.6-sidechat https://github.com/HSEZCZYW/Evident.git
+> git clone -b feature/v0.7-research-mentor https://github.com/HSEZCZYW/Evident.git
 > cd Evident
 > npm.cmd ci
 > npm.cmd start
