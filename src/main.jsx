@@ -35,6 +35,7 @@ import {
   GraduationCap,
   ClipboardList,
   MessagesSquare,
+  ChartColumn,
 } from 'lucide-react'
 import { Context, useApp, Button, Field, Modal, Submit, Empty, invoke, date } from './ui'
 import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workbench'
@@ -50,6 +51,7 @@ import { PlanEdit, Library, PaperEdit, Manuscript } from './Research'
 import { PlanHub, Tasks, NewTask, Discover } from './Notes'
 import { Mentor } from './Mentor'
 import { Study } from './Study'
+import { LocalUsage } from './LocalUsage'
 import { Files, Login, FileView } from './Files'
 const IDE = lazy(() => import('./IDE'))
 import { Plot } from './Plot'
@@ -70,6 +72,7 @@ const nav = [
   ['mentor', '科研导师', GraduationCap, Mentor],
   ['model-room', '多模型聊天室', MessagesSquare, ModelRoom],
   ['conversation-history', '会话记录', History, ConversationHistory],
+  ['local-usage', '模型用量', ChartColumn, LocalUsage],
   ['tasks', '实验任务', FolderKanban, Tasks],
   ['study', '实验方案', ClipboardList, Study],
   ['files', '文件与终端', TerminalSquare, Files],

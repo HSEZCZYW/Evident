@@ -20,6 +20,7 @@ const dshChat = require('./dsh-chat.cjs')
 const { createRoom } = require('./model-room.cjs')
 const { createProviders } = require('./room-providers.cjs')
 const { historyList, historyShow } = require('./conversation-history.cjs')
+const localUsage = require('./local-usage.cjs')
 const approvedScripts = new Set()
 let win, store, queue, modelRoom
 if (process.env.EVIDENT_TEST_DIR) app.setPath('userData', process.env.EVIDENT_TEST_DIR)
@@ -346,6 +347,10 @@ async function handle(action, data) {
       if (!['chat', 'room'].includes(data.source)) throw Error('无效的会话来源')
       if (data.op === 'show') return historyShow(store, { source: data.source, project: data.project, id: data.conversation })
       throw Error('无效的会话历史操作')
+    case 'localUsage':
+      return localUsage.snapshot()
+    case 'refreshLocalUsage':
+      return localUsage.refresh()
     case 'dshChat':
       return dshChat.ask({
         userData: app.getPath('userData'),
