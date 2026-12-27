@@ -278,6 +278,7 @@ function datasetOf(project, args = {}, taskId) {
     if (!names.includes(args.dataset)) throw Error('指定范围内找不到数据集')
     return { runs, dataset: args.dataset }
   }
+  if (names.length > 1) throw Error('请指定数据集，可选 ' + names.slice(0, 20).join('、'))
   return { runs, dataset: names[0] || '' }
 }
 
@@ -330,7 +331,14 @@ async function execute(name, rawArgs, ctx) {
   if (tool.risk === 'write' && ctx.mode !== 'agent') throw Error('当前模式不能执行写入')
   if (ctx.mentorNotes === false && ['mentor_notes', 'save_mentor_entry'].includes(name))
     throw Error('请先开启科研导师或明确请求使用科研记录')
-  let args = parseArgs(rawArgs)
+  let args = { ...parseArgs(rawArgs) }
+  const currentScope = !args.taskId || args.taskId === ctx.taskId
+  if (currentScope && ctx.taskId && args.taskId === '') args.taskId = ctx.taskId
+  if (name === 'inspect_task' && !args.taskId && !args.title && ctx.taskId) args.taskId = ctx.taskId
+  if (currentScope && ctx.dataset && !args.dataset &&
+      ['summarize_results', 'check_results', 'compare_methods', 'mentor_review', 'save_report'].includes(name)) {
+    args.dataset = ctx.dataset
+  }
   const project = ctx.store.get(ctx.projectId)
   if (tool.risk === 'write') {
     const prepared = prepareWrite(tool, args, project, ctx.taskId)
@@ -569,15 +577,20 @@ async function run(name, args, ctx) {
   throw Error('未知工具')
 }
 
-function enrichContext(project, text, context, taskId) {
-  const parts = [String(context || '').trim()]
+function enrichContext(project, text, context, taskId, dataset = '') {
+  const parts = []
+  if (taskId || dataset) {
+    if (taskId && !findTask(project, { taskId })) throw Error('找不到实验任务')
+    if (dataset) datasetOf(project, { dataset }, taskId)
+    parts.push('当前范围 ' + JSON.stringify({ taskId, dataset }))
+  }
   const source = String(text || '')
   if (/@当前实验|@当前任务/.test(source)) {
     const task = (project.tasks || []).find((item) => item.id === taskId)
     parts.push(task ? '引用任务：' + JSON.stringify(publicTask(task)) : '引用任务：当前未选择具体实验任务')
   }
   if (/@实验结果/.test(source)) {
-    const scope = datasetOf(project, {}, taskId)
+    const scope = datasetOf(project, { dataset }, taskId)
     if (!scope.dataset) parts.push('引用结果：还没有可分析的实验记录。')
     else {
       const table = summarize(scope.runs.filter((run) => !run.excluded), scope.dataset)
@@ -587,7 +600,9 @@ function enrichContext(project, text, context, taskId) {
   for (const task of project.tasks || []) {
     if (task.title && source.includes('@' + task.title)) parts.push('引用任务：' + JSON.stringify(publicTask(task)))
   }
-  return parts.filter(Boolean).join('\n\n').slice(0, 8000)
+  parts.push(String(context || '').trim())
+  const full = parts.filter(Boolean).join('\n\n')
+  return full.length <= 8000 ? full : full.slice(0, 7950) + '\n[摘要已截断，请按任务和数据集调用工具核对原始结果]'
 }
 
 module.exports = { TOOLS, PAGES, schemas, execute, enrichContext, toolOf }

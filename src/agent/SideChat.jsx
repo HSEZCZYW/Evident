@@ -35,14 +35,16 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
     ? { p: general, runs: [], taskId: '' } : app
   const scoped = scopedRuns(runs, taskId)
   const names = [...new Set(scoped.map((r) => r.dataset))]
-  const currentDataset = names.includes(dataset) ? dataset : names[0]
+  const currentDataset = names.includes(dataset) ? dataset : names.length === 1 ? names[0] : ''
   const table = currentDataset
     ? summarize(
         scoped.filter((r) => !r.excluded),
         currentDataset,
       )
     : { rows: [], metrics: [], dataset: '' }
-  const notes = table.rows.length ? checks(table, p.directions).join('\n') : '还没有可分析的实验记录。'
+  const notes = table.rows.length ? checks(table, p.directions).join('\n')
+    : names.length > 1 ? '请在结果分析页选择数据集，可选 ' + names.slice(0, 20).join('、')
+    : '还没有可分析的实验记录。'
   const context = standalone ? '' : [
     task ? '当前任务：' + task.title : '当前范围：' + (taskId || '全项目'),
     '数据集：' + (currentDataset || '无'),
@@ -81,7 +83,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
   sessionRef.current = session?.projectId === p.id ? session.id : ''
 
   const messages = session?.projectId === p.id ? session.messages || [] : []
-  const usage = [...messages].reverse().find((item) => item.usage)?.usage
+  const usage = messages.findLast(item => item.role === 'assistant')?.usage
   const lastAssistant = [...messages].reverse().find((item) => item.role === 'assistant' && item.status === 'done')
 
   useEffect(() => {
@@ -229,6 +231,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
         context,
         skill,
         taskId,
+        dataset: currentDataset,
       })
       if (projectRef.current !== p.id) return
       if (result?.skill) setSkill(result.skill)
@@ -568,7 +571,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
                     ))}
                   </div>
                 )}
-                <MarkdownMessage text={item.content || (item.status === 'streaming' ? '正在生成…' : '')} />
+                {item.status !== 'error' && <MarkdownMessage text={item.content || (item.status === 'streaming' ? '正在生成…' : '')} />}
                 {item.status === 'cancelled' && <small className="sidechat-note">已停止生成</small>}
                 {item.status === 'error' && <small className="error">{item.content || '生成失败'}</small>}
                 {item.status !== 'streaming' && (
@@ -766,7 +769,9 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
             <ChevronDown size={13} />
           </button>
           <span className="sidechat-usage">
-            {usage ? (usage.estimated ? '估算 ' : '') + usage.totalTokens + ' tokens' : ''}
+            {usage && (Number.isFinite(usage.totalTokens)
+              ? '本轮' + (usage.estimated ? '估算 ' : ' ') + usage.totalTokens + ' tokens'
+              : '本轮用量不完整')}
           </span>
           {busy ? (
             <button className="sidechat-send stop" title="停止生成" onClick={stop}>

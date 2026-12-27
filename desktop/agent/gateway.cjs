@@ -124,21 +124,29 @@ function reportedProfile(json) {
   return { ...(model && { reportedModel: model }), ...(effort && { reportedEffort: effort }) }
 }
 
-function usageFrom(json) {
-  const usage = json && json.usage
-  if (!usage || typeof usage !== 'object') return null
-  const promptTokens = Number(usage.prompt_tokens ?? usage.promptTokens)
-  const completionTokens = Number(usage.completion_tokens ?? usage.completionTokens)
-  const totalTokens = Number(usage.total_tokens ?? usage.totalTokens)
-  if (![promptTokens, completionTokens, totalTokens].some(Number.isFinite)) return null
-  return {
-    promptTokens: Number.isFinite(promptTokens) ? promptTokens : 0,
-    completionTokens: Number.isFinite(completionTokens) ? completionTokens : 0,
-    totalTokens: Number.isFinite(totalTokens)
-      ? totalTokens
-      : (Number.isFinite(promptTokens) ? promptTokens : 0) + (Number.isFinite(completionTokens) ? completionTokens : 0),
-    estimated: false,
+function tokenCount(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null
+  if (typeof value === 'string' && value.trim()) {
+    const number = Number(value)
+    return Number.isFinite(number) && number >= 0 ? number : null
   }
+  return null
+}
+
+// Preserve only token fields actually reported by the endpoint; unknown fields stay unknown, not zero.
+function usageFrom(json) {
+  const raw = json?.usage
+  if (!raw || typeof raw !== 'object') return null
+  const promptTokens = tokenCount(raw.prompt_tokens ?? raw.promptTokens)
+  const completionTokens = tokenCount(raw.completion_tokens ?? raw.completionTokens)
+  const totalTokens = tokenCount(raw.total_tokens ?? raw.totalTokens)
+  const usage = {}
+  if (promptTokens !== null) usage.promptTokens = promptTokens
+  if (completionTokens !== null) usage.completionTokens = completionTokens
+  if (totalTokens !== null) usage.totalTokens = totalTokens
+  else if (promptTokens !== null && completionTokens !== null) usage.totalTokens = promptTokens + completionTokens
+  if (!Object.keys(usage).length) return null
+  return { ...usage, estimated: false }
 }
 
 function estimateUsage(messages, answer) {
@@ -260,8 +268,7 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
   while (true) {
     if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
     const { done, value } = await reader.read()
-    if (done) break
-    const parsed = parseSseChunk(rest + decoder.decode(value, { stream: true }))
+    const parsed = parseSseChunk(rest + decoder.decode(value, { stream: !done }) + (done ? '\n' : ''))
     rest = parsed.rest
     for (const event of parsed.events) {
       if (event.done) continue
@@ -277,6 +284,7 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
         if (onDelta) onDelta(piece, text, profile)
       }
     }
+    if (done) break
   }
   return { text, ...profile, usage: usage || estimateUsage(messages, text), toolCalls: finishedToolCalls(toolAcc) }
 }

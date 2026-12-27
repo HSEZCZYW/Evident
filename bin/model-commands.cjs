@@ -147,7 +147,7 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
   }, { global: true })
 
   write('chat send', {
-    ...messageArgs, session: 'ID', mode: 'ask|plan|agent', task: 'ID', skill: 'ID', 'context-file': '路径', events: true,
+    ...messageArgs, session: 'ID', mode: 'ask|plan|agent', task: 'ID', dataset: '数据集', skill: 'ID', 'context-file': '路径', events: true,
   }, '发送研究问题。Agent 模式的写入建议需要单独确认。', async (ctx) => {
     const stream = events(ctx)
     const session = ctx.opts.session ? chatSession(ctx) : null
@@ -155,16 +155,19 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
     const text = getText(ctx.opts, 20000)
     if (ctx.opts['no-project'] && ctx.opts.task) throw usageError('非项目聊天不能绑定实验任务')
     const taskId = ctx.opts.task && taskOf(ctx.project, ctx.opts.task).id
+    const dataset = ctx.opts.dataset
+    if (ctx.opts['no-project'] && dataset) throw usageError('非项目聊天不能绑定数据集')
     if (ctx.opts['no-project'] && ctx.opts.skill) throw usageError('非项目聊天不能调用项目技能')
     const skill = ctx.opts['no-project'] ? '' : skills.resolveSkill({ skill: ctx.opts.skill, text })
     const context = ctx.opts['context-file'] ? secrets.redact(fileText(ctx.opts['context-file'], 1)).slice(0, 8000) : ''
     const { provider, baseUrl, model, effort } = settings(ctx)
-    const data = { project: ref(ctx.project), sessionId: session?.id, mode, taskId, skill, provider, baseUrl, model, effort, text, context }
+    const data = { project: ref(ctx.project), sessionId: session?.id, mode, taskId, dataset, skill, provider, baseUrl, model, effort, text, context }
     if (!ctx.opts.apply) return preview(data)
     if (provider !== 'mock') apiEndpoint(baseUrl)
     return foreground(async (signal) => {
-      const result = await agentRequest(ctx, 'send', { sessionId: session?.id, mode, text, taskId, skill, context }, signal, stream)
+      const result = await agentRequest(ctx, 'send', { sessionId: session?.id, mode, text, taskId, dataset, skill, context }, signal, stream)
       if (result.cancelled) throw new CliError('CHAT_CANCELLED', '模型生成已停止', result, signal.aborted ? 130 : 1)
+      if (result.message.status === 'error') throw new CliError('CHAT_FAILED', result.message.content, result)
       const pending = result.message.tools.filter((tool) => tool.status === 'pending')
       const commands = pending.map((tool) => 'evident chat confirm --session ' + result.sessionId +
         ' --message ' + result.message.id + ' --tool ' + tool.id)
