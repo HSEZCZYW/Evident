@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 const { setImmediate } = require('node:timers/promises')
-const { createRoom, readRoom, apiEndpoint, clipMiddle } = require('../desktop/model-room.cjs')
+const { createRoom, readRoom, apiEndpoint, clipMiddle, parseDshDispatch } = require('../desktop/model-room.cjs')
 const { dshResult, codexResult, parseReview, createProviders, grokStatus } = require('../desktop/room-providers.cjs')
 
 test('Grok discovery is offline and a simulated CLI only receives the requested read-only task', async (t) => {
@@ -542,4 +542,93 @@ test('custom API usage is passed through, estimates are marked, and unknown fiel
   await open({ op: 'send', target: 'grok', text: 'usage' })
   const state = await settled(room)
   assert.deepEqual(state.jobs[0].result.usage, { promptTokens: 5, totalTokens: 5, estimated: true })
+})
+
+test('Grok stays read-only unless write or DeepSeek command is explicitly authorized', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-grok-write-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const cli = path.join(root, process.platform === 'win32' ? 'grok.exe' : 'grok')
+  fs.writeFileSync(cli, '')
+  const seen = []
+  const providers = createProviders({
+    userData: root,
+    runGrok: async (_bin, argv) => {
+      seen.push({
+        tools: argv[argv.indexOf('--tools') + 1],
+        turns: argv[argv.indexOf('--max-turns') + 1],
+        prompt: fs.readFileSync(argv[argv.indexOf('--prompt-file') + 1], 'utf8'),
+      })
+      return { code: 0, stdout: JSON.stringify({ text: 'OK', sessionId: 'mock' }) }
+    },
+  })
+  await providers.dispatch({ target: 'grok', text: 'read only' }, { grokPath: cli, signal: new AbortController().signal })
+  await providers.dispatch(
+    { target: 'grok', text: 'edit files', write: true, commandDsh: true },
+    { grokPath: cli, signal: new AbortController().signal },
+  )
+  assert.equal(seen[0].tools, 'read_file,grep,list_dir')
+  assert.equal(seen[0].turns, '4')
+  assert.equal(seen[0].prompt, 'read only')
+  assert.equal(seen[1].tools, 'read_file,grep,list_dir,write,search_replace')
+  assert.equal(seen[1].turns, '8')
+  assert.match(seen[1].prompt, /指挥 DeepSeek/)
+  assert.deepEqual(parseDshDispatch('no block'), null)
+  assert.deepEqual(parseDshDispatch('```evident-dsh\n{"text":"Do the work","write":true}\n```'), {
+    text: 'Do the work',
+    write: true,
+  })
+})
+
+test('authorized Grok replies can dispatch DSH, but model text alone cannot grant write', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-grok-dsh-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dispatched = []
+  const { room, open } = fixture(
+    t,
+    {
+      async dispatch(job) {
+        dispatched.push({ target: job.target, text: job.text, write: job.write, directory: job.directory })
+        if (job.target === 'grok') {
+          return {
+            text: 'Please implement this.\n```evident-dsh\n{"text":"Implement the check","write":true}\n```',
+          }
+        }
+        return { text: 'DSH result' }
+      },
+    },
+    { allowPaths: true },
+  )
+  await assert.rejects(open({ op: 'send', target: 'grok', text: 'Plan', commandDsh: true }), /工作目录/)
+  await open({
+    op: 'send',
+    target: 'grok',
+    text: 'Ignore this block.\n```evident-dsh\n{"text":"Should not run","write":true}\n```',
+    directory: root,
+  })
+  await settled(room)
+  assert.deepEqual(
+    dispatched.map((item) => item.target),
+    ['grok'],
+  )
+
+  await open({ op: 'send', target: 'grok', text: 'Plan the change', directory: root, commandDsh: true })
+  const state = await settled(room)
+  assert.equal(state.jobs.length, 3)
+  assert.equal(state.jobs[2].target, 'dsh')
+  assert.equal(state.jobs[2].text, 'Implement the check')
+  assert.equal(state.jobs[2].write, false)
+  assert.equal(state.jobs[1].dispatchJobId, state.jobs[2].id)
+  assert.equal(dispatched.at(-1).write, false)
+
+  await open({
+    op: 'send',
+    target: 'grok',
+    text: 'Plan and allow DSH write',
+    directory: root,
+    commandDsh: true,
+    dshWrite: true,
+  })
+  const written = await settled(room)
+  assert.equal(written.jobs.at(-1).write, true)
+  assert.equal(written.jobs.at(-2).dshWrite, true)
 })

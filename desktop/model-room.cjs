@@ -30,6 +30,20 @@ function clipMiddle(value, limit, marker = '\n…【内容已截断，仅保留�
   return { text: text.slice(0, head).replace(/[\uD800-\uDBFF]$/, '') + note + suffix, truncated: true }
 }
 
+function parseDshDispatch(text) {
+  const matches = [...String(text ?? '').matchAll(/```evident-dsh\s*([\s\S]*?)```/g)]
+  if (!matches.length) return null
+  let parsed
+  try {
+    parsed = JSON.parse(matches.at(-1)[1])
+  } catch {
+    throw Error('Grok 给出的 DeepSeek 派工块不是有效 JSON')
+  }
+  const task = String(parsed?.text ?? '').trim()
+  if (!task || task.length > 10000) throw Error('Grok 给出的 DeepSeek 任务无效')
+  return { text: task, write: parsed?.write === true }
+}
+
 function quoteText(text, limit, detail, appendMarker = false) {
   const body = String(text ?? '')
   const marker = `\n…【${detail}】…\n`
@@ -124,7 +138,7 @@ function readRoom(db, project) {
   })
 }
 
-function createRoom({ db, userData, providers, notify = () => {}, pickDirectory, pickGrok, allowPaths = false }) {
+function createRoom({ db, userData, providers, notify = () => {}, pickDirectory, pickGrok, allowPaths = false, prepareHandoff }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS model_room_jobs(
       id TEXT PRIMARY KEY, project TEXT NOT NULL, status TEXT NOT NULL, data TEXT NOT NULL
@@ -190,9 +204,10 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
     }
   }
 
-  function requireSlot({ id, directory }, writes) {
+  function requireSlot({ id, directory }, writes, ignoreId) {
     const normalize = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
     for (const job of runningJobs()) {
+      if (ignoreId && job.id === ignoreId) continue
       if (id && job.id === id) throw Error('此任务已在运行中')
       if (!directory || !job.directory || (!writes && !job.activeWrite)) continue
       const relative = path.relative(normalize(job.directory), normalize(directory))
@@ -238,6 +253,11 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
   }
 
   function send(project, input) {
+    // Refresh the attached evidence inside the same transaction that claims this job.
+    if (input.handoff) {
+      if (!prepareHandoff) throw Error('当前入口不能附加实验交接卡')
+      input = prepareHandoff(input)
+    }
     const text = secrets.redact(input.text).trim()
     if (!text || text.length > 10000) throw Error('请输入 1 至 10000 字的任务')
     const target = String(input.target || '')
@@ -245,12 +265,20 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
     const grokPath = readGrok.get()?.value
     if (!connection && !providers.status(grokPath)[target]) throw Error('此本机模型尚未配置')
     if (connection && !secrets.hasKey(userData, connection.id)) throw Error('请保存此连接的 API Key')
-    const selected = !connection && (allowPaths && input.directory || (input.useDirectory && directories.get(project)))
+    const selected =
+      input.lockedDirectory ||
+      (!connection && (allowPaths && input.directory || (input.useDirectory && directories.get(project))))
     const directory = selected ? fs.realpathSync(selected) : ''
     if (directory && !fs.statSync(directory).isDirectory()) throw Error('请选择本机工作目录')
-    const write = target === 'dsh' && input.write === true
-    if (write && !directory) throw Error('授权 DSH 写入前请选择工作目录')
-    requireSlot({ directory }, write)
+    if (input.commandDsh && target !== 'grok') throw Error('只有 Grok 可以指挥 DeepSeek')
+    const commandDsh = target === 'grok' && input.commandDsh === true
+    const dshWrite = commandDsh && input.dshWrite === true
+    if (commandDsh && !directory) throw Error('指挥 DeepSeek 前请选择工作目录')
+    if (commandDsh && !providers.status(grokPath).dsh) throw Error('未找到本机 DSH，不能指挥 DeepSeek')
+    const write = (target === 'dsh' || target === 'grok') && input.write === true
+    if (write && !directory) throw Error(target === 'grok' ? '授权 Grok 写入前请选择工作目录' : '授权 DSH 写入前请选择工作目录')
+    if (dshWrite && !directory) throw Error('授权 DSH 写入前请选择工作目录')
+    requireSlot({ directory }, write || dshWrite, input.ignoreJobId)
 
     let reference = ''
     let referenceMeta
@@ -307,7 +335,9 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
       directory,
       origin: allowPaths ? 'cli' : 'desktop',
       write,
-      activeWrite: write,
+      activeWrite: write || dshWrite,
+      commandDsh,
+      dshWrite,
       reviewMode:
         target === 'dsh' && ['medium', 'auto'].includes(input.reviewMode) ? input.reviewMode : 'off',
       created: new Date().toISOString(),
@@ -321,9 +351,41 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
       const result = safeResult(await providers.dispatch(job, { signal, connection, grokPath }), job.meta)
       signal.throwIfAborted()
       update(job, { result })
+      if (job.commandDsh) await dispatchFromGrok(job, result, signal)
       if (job.reviewMode !== 'off') await review(job, 'medium', signal)
     })
     return { ...state(project), jobId: job.id }
+  }
+
+  async function dispatchFromGrok(job, result, signal) {
+    signal.throwIfAborted()
+    let dispatch
+    try {
+      dispatch = parseDshDispatch(result.text)
+    } catch (error) {
+      update(job, { dispatchError: secrets.redact(error.message).slice(0, 500) })
+      return
+    }
+    if (!dispatch) return
+    try {
+      const next = activity.atomic(db, () =>
+        send(job.project, {
+          target: 'dsh',
+          text: dispatch.text,
+          lockedDirectory: job.directory,
+          write: Boolean(job.dshWrite && dispatch.write),
+          reviewMode: 'off',
+          referenceId: job.id,
+          referencePart: 'result',
+          ignoreJobId: job.id,
+        }),
+      )
+      update(job, { dispatchJobId: next.jobId, dispatchError: '' })
+      await active.get(next.jobId)?.promise
+      signal.throwIfAborted()
+    } catch (error) {
+      update(job, { dispatchError: secrets.redact(error.message).slice(0, 500) })
+    }
   }
 
   function requestReview(project, { jobId, effort }) {
@@ -443,4 +505,4 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
   }
 }
 
-module.exports = { createRoom, readRoom, apiEndpoint, localModels, clipMiddle }
+module.exports = { createRoom, readRoom, apiEndpoint, localModels, clipMiddle, parseDshDispatch }

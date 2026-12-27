@@ -268,7 +268,7 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
   }
 
   write('room send', {
-    ...messageArgs, target: '!模型ID', cwd: '目录', write: true, review: 'off|medium|auto',
+    ...messageArgs, target: '!模型ID', cwd: '目录', write: true, 'command-dsh': true, 'dsh-write': true, review: 'off|medium|auto',
     reference: '任务ID', part: 'result|medium|high', 'include-reference-task': true, events: true, background: true,
   }, '向聊天室派发独立任务，可引用其他模型的答复或后台并行运行。', (ctx) => {
     const { opts } = ctx
@@ -280,14 +280,19 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
     const directory = opts.cwd ? fs.realpathSync(opts.cwd) : ''
     if (directory && (!localModels.has(target) || !fs.statSync(directory).isDirectory()))
       throw usageError('工作目录用于本机模型')
-    if (opts.write && (target !== 'dsh' || !directory)) throw usageError('--write 需要 DSH 和明确的 --cwd')
+    if (opts.write && (!directory || !['dsh', 'grok'].includes(target)))
+      throw usageError('--write 需要 DSH 或 Grok，以及明确的 --cwd')
+    if (opts['command-dsh'] && target !== 'grok') throw usageError('--command-dsh 仅用于 Grok')
+    if (opts['dsh-write'] && !opts['command-dsh']) throw usageError('--dsh-write 需要 --command-dsh')
+    if (opts['command-dsh'] && !directory) throw usageError('--command-dsh 需要明确的 --cwd')
     const reviewMode = choose(opts.review, ['off', 'medium', 'auto'], 'review', 'off')
     if (target !== 'dsh' && reviewMode !== 'off') throw usageError('自动复核适用于 DSH')
     const referenceId = opts.reference
     const referencePart = choose(opts.part, ['result', 'medium', 'high'], 'part', 'result')
     if (!referenceId && (opts.part || opts['include-reference-task'])) throw usageError('引用设置需要 --reference')
     if (referenceId && !jobOf(ctx, referenceId)[referencePart]?.text) throw Error('未找到被引用的回复')
-    const input = { op: 'send', target, text, directory, write: Boolean(opts.write), reviewMode, referenceId,
+    const input = { op: 'send', target, text, directory, write: Boolean(opts.write), commandDsh: Boolean(opts['command-dsh']),
+      dshWrite: Boolean(opts['dsh-write']), reviewMode, referenceId,
       referencePart, includeReferenceTask: Boolean(opts['include-reference-task']) }
     return runRoom(ctx, input, { project: ref(ctx.project), ...input, model })
   })
