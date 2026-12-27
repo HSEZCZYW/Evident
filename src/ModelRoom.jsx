@@ -3,6 +3,7 @@ import { FolderOpen, MessagesSquare, Plus, Send, Settings2, Square, X } from 'lu
 import { Button, Empty, Field, Head, Modal, Select, date, invoke, useApp } from './ui'
 import { MarkdownMessage } from './agent/MarkdownMessage'
 import { ChatIdentity, profileText } from './ChatIdentity'
+import { RoomHandoff } from './RoomHandoff'
 import general from '../desktop/chat-scope.json'
 import './model-room.css'
 
@@ -214,12 +215,15 @@ export function ModelRoom() {
 }
 
 function Room({ host }) {
-  const { p, historyRoom, roomGeneral, setRoomGeneral, clearHistoryRoom, go } = useApp()
+  const { p, jobs, historyRoom, roomGeneral, setRoomGeneral, clearHistoryRoom, go } = useApp()
+  const [handoff, setHandoff] = useState(null)
   const [room, setRoom] = useState(null)
   const [draft, setDraft] = useState('')
   const [target, setTarget] = useState('dsh')
   const [reviewMode, setReviewMode] = useState('auto')
   const [write, setWrite] = useState(false)
+  const [commandDsh, setCommandDsh] = useState(false)
+  const [dshWrite, setDshWrite] = useState(false)
   const [allowGrok, setAllowGrok] = useState(false)
   const [reference, setReference] = useState(null)
   const [settings, setSettings] = useState(false)
@@ -275,11 +279,17 @@ function Room({ host }) {
       await run(op, fields)
       if (op === 'send') {
         setDraft('')
+        setHandoff(null)
         setReference(null)
         setWrite(false)
+        setCommandDsh(false)
+        setDshWrite(false)
         setAllowGrok(false)
       }
-      if (op === 'directory' || op === 'clearDirectory') setWrite(false)
+      if (op === 'directory' || op === 'clearDirectory') {
+        setWrite(false)
+        setDshWrite(false)
+      }
     } catch (error) {
       setError(error.message)
     } finally {
@@ -300,16 +310,25 @@ function Room({ host }) {
   if (!room) return <Empty title={error || '正在载入多模型聊天室'} />
   const available = room.availability[target] ?? room.connections.some((item) => item.id === target)
   const isDsh = target === 'dsh'
+  const isGrok = target === 'grok'
   const isLocal = Object.hasOwn(room.availability, target)
   const activeCount = room.jobs.filter((job) => job.status === 'running').length
-  const canSend = !pending && available && draft.trim() && (target !== 'grok' || allowGrok)
+  const canSend =
+    !pending &&
+    available &&
+    draft.trim() &&
+    (target !== 'grok' || allowGrok) &&
+    (!commandDsh || Boolean(room.directory))
   const send = () =>
     act('send', {
       target,
       text: draft,
       reviewMode,
       write,
-      useDirectory: Boolean(room.directory) && isLocal,
+      commandDsh: isGrok && commandDsh,
+      dshWrite: isGrok && commandDsh && dshWrite,
+      handoff,
+      useDirectory: !handoff && Boolean(room.directory) && isLocal,
       referenceId: reference?.id,
       referencePart: reference?.part,
       includeReferenceTask: reference?.includeTask,
@@ -368,6 +387,11 @@ function Room({ host }) {
                 {job.error}
               </div>
             )}
+            {job.dispatchError && (
+              <div className="model-room-error" role="status">
+                {job.dispatchError}
+              </div>
+            )}
             <RoomAcceptance
               job={job}
               disabled={pending}
@@ -411,8 +435,11 @@ function Room({ host }) {
               value={target}
               onChange={(event) => {
                 setTarget(event.target.value)
+                setHandoff(null)
                 setAllowGrok(false)
                 setWrite(false)
+                setCommandDsh(false)
+                setDshWrite(false)
               }}
               items={[
                 ['dsh', 'DeepSeek · DSH'],
@@ -437,7 +464,7 @@ function Room({ host }) {
               />
             </Field>
           )}
-          {isLocal && (
+          {isLocal && !handoff && (
             <div className="model-room-directory">
               <Button
                 icon={FolderOpen}
@@ -460,11 +487,55 @@ function Room({ host }) {
             </div>
           )}
         </div>
-        {isDsh && room.directory && (
+        {!roomGeneral && (handoff || p.studies?.length > 0) && (
+          <RoomHandoff
+            key={target}
+            project={p}
+            jobs={jobs}
+            disabled={pending}
+            value={handoff}
+            onChange={(value) => {
+              setHandoff(value)
+              setWrite(false)
+              setCommandDsh(false)
+              setDshWrite(false)
+              setAllowGrok(false)
+            }}
+          />
+        )}
+        {isDsh && room.directory && !handoff && (
           <label className="model-room-write">
             <input type="checkbox" checked={write} onChange={(event) => setWrite(event.target.checked)} />
             允许本次 DSH 修改选定目录
           </label>
+        )}
+        {isGrok && room.directory && !handoff && (
+          <label className="model-room-write">
+            <input type="checkbox" checked={write} onChange={(event) => setWrite(event.target.checked)} />
+            允许本次 Grok 修改选定目录
+          </label>
+        )}
+        {isGrok && !handoff && (
+          <label className="model-room-write">
+            <input
+              type="checkbox"
+              checked={commandDsh}
+              onChange={(event) => {
+                setCommandDsh(event.target.checked)
+                if (!event.target.checked) setDshWrite(false)
+              }}
+            />
+            允许本次 Grok 指挥 DeepSeek
+          </label>
+        )}
+        {isGrok && commandDsh && room.directory && !handoff && (
+          <label className="model-room-write">
+            <input type="checkbox" checked={dshWrite} onChange={(event) => setDshWrite(event.target.checked)} />
+            允许本次 DeepSeek 修改选定目录
+          </label>
+        )}
+        {isGrok && commandDsh && !room.directory && (
+          <small className="model-room-note">指挥 DeepSeek 前请先选择工作目录。</small>
         )}
         {!available && (
           <small className="model-room-note">此模型尚未就绪。请在「模型与连接」查看设置。</small>
@@ -504,7 +575,7 @@ function Room({ host }) {
         />
         <div className="model-room-send">
           <small>
-            {isLocal && room.directory
+            {isLocal && room.directory && !handoff
               ? '任务内容及可见工具结果会发送给所选服务。'
               : '发送任务内容及主动引用的回复。'}
             {isDsh && reviewMode !== 'off' ? ' 复核时也会将任务和 DSH 摘要发送给 Codex。' : ''}

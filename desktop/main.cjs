@@ -5,7 +5,8 @@ const { execFile } = require('node:child_process')
 const { Store, record, sha } = require('./store.cjs')
 const { Queue } = require('./queue.cjs')
 const { parseRuns } = require('./domain.mjs')
-const { studyBatch } = require('./study.mjs')
+const { resumeBatch } = require('./continuity.mjs')
+const { prepareRoomHandoff } = require('./room-handoff.cjs')
 const { methods, datasets } = require('../bench/clustering.cjs')
 const { workspace, access, sessions, stop } = require('./workspace.cjs')
 const { runner, disposeRunners } = require('./runner.cjs')
@@ -228,7 +229,7 @@ async function handle(action, data) {
       if (!approvedScripts.has(script) && !store.jobs(id).some((job) => job.script === script))
         throw Error('请重新选择本地 Python 脚本以确认路径')
       if (sha(fs.readFileSync(script)) !== version) throw Error('已绑定脚本内容发生变化，请新建可区分的方案')
-      const items = studyBatch(study, project, store.jobs(id), data.retryFailed === true)
+      const items = resumeBatch(study, project, store.jobs(id), data.retryFailed === true)
       if (!items.length) throw Error('没有可提交的待运行项')
       const choice = await dialog.showMessageBox(win, {
         type: 'question', buttons: ['取消', '运行脚本'], defaultId: 0, cancelId: 0,
@@ -240,7 +241,7 @@ async function handle(action, data) {
       return store.transaction(() => {
         const current = store.get(id)
         const currentStudy = (current.studies || []).find((item) => item.id === study.id)
-        const next = studyBatch(currentStudy, current, store.jobs(id), data.retryFailed === true)
+        const next = resumeBatch(currentStudy, current, store.jobs(id), data.retryFailed === true)
         if (JSON.stringify(items) !== JSON.stringify(next)) throw Error('实验状态已变化，请重新核对待提交项')
         queue.enqueue(id, next)
         return { submitted: next.length }
@@ -405,6 +406,10 @@ function launch() {
   const userData = app.getPath('userData')
   modelRoom = createRoom({
     db: store.db,
+    prepareHandoff(input) {
+      if (input.id === general.id) throw Error('非项目聊天不能附加项目交接卡')
+      return prepareRoomHandoff(store.get(input.id), store.jobs(input.id), input)
+    },
     userData,
     providers: createProviders({ userData, fetchImpl: (url, opts) => net.fetch(url, opts) }),
     notify: (id) => {

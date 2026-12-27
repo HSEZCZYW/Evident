@@ -149,6 +149,23 @@
   gap: 9px;
 }
 
+.room-handoff {
+  font-size: 13px;
+  min-width: 0;
+}
+.room-handoff summary { cursor: pointer; color: var(--accent); }
+.room-handoff .row { margin: 8px 0; }
+.room-handoff select { max-width: min(100%, 480px); }
+.room-handoff pre {
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--input);
+  max-height: 18vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .model-room-controls {
   display: flex;
   flex-wrap: wrap;
