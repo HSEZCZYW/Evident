@@ -328,23 +328,7 @@ function staleImports(task, runs, files) {
 
 async function inspectTask(task, projectId) {
   if (!task) throw Error('找不到任务')
-  if (task.remote) {
-    const mirror = require('./mirror.cjs')
-    if (!mirror || typeof mirror.inspectTask !== 'function') throw Error('镜像巡检模块不可用')
-    return mirror.inspectTask(task, projectId)
-  }
-  const root = task.path || ''
-  if (!root) throw Error('任务目录无效')
-  const summary = await inspect(root, '', projectId)
-  const items = summary.items.map((item) => ({
-    ...item,
-    name: item.name,
-    path: item.path,
-    remote: '',
-    relative: path.relative(root, item.path).split(path.sep).join('/'),
-    sourcePath: item.path,
-  }))
-  return { ...summary, offline: false, items }
+  return require('./mirror.cjs').inspectTask(task, projectId)
 }
 
 async function checkRemote(task, projectId) {

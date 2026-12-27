@@ -599,7 +599,10 @@ async function localSummary(task, projectId) {
     }
     if (seen.has(rel)) continue
     seen.add(rel)
-    items.push({ ...raw, remote: '', relative: rel, sourcePath: raw.path })
+    // list() expands the root (including Windows 8.3 names). Compute containment
+    // against its real path, then keep the caller's spelling for source identity.
+    const sourcePath = path.join(task.path, back)
+    items.push({ ...raw, path: sourcePath, remote: '', relative: rel, sourcePath })
   }
   const summary = await summarize(items, (p, limit) => access.read(p, limit))
   return finishSummary(summary, false)
