@@ -6,7 +6,7 @@ const secrets = require('./secrets.cjs')
 
 async function run({ op, userData, provider, key }) {
   if (!path.isAbsolute(userData)) throw Error('用户目录无效')
-  app.setPath('userData', userData)
+  if (path.resolve(app.getPath('userData')) !== path.resolve(userData)) throw Error('用户目录不匹配')
   await app.whenReady()
   if (op === 'read') return secrets.readKey(userData, provider)
   if (op === 'save') return secrets.saveKey(userData, provider, key)
