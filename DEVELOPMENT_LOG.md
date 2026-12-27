@@ -6,11 +6,20 @@
 
 | 分支 | 对应阶段 |
 | --- | --- |
+| [`feature/v0.8-agent-reliability`](https://github.com/HSEZCZYW/Evident/tree/feature/v0.8-agent-reliability) | 0.8.0 研究助手、模型协作和 CLI 可靠性 |
 | [`feature/v0.7-research-mentor`](https://github.com/HSEZCZYW/Evident/tree/feature/v0.7-research-mentor) | 0.7.0 科研导师、实验方案和可追溯续跑 |
 | [`feature/v0.6-sidechat`](https://github.com/HSEZCZYW/Evident/tree/feature/v0.6-sidechat) | 0.6.0 SideChat 研究助手 |
 | [`main`](https://github.com/HSEZCZYW/Evident/tree/main) | 0.4.0 全局深色工作区 |
 
 ## 版本记录
+
+### 0.8.0 开发版 · Agent 可靠性
+
+- 侧栏和 CLI 传递任务与数据集。未指定且存在多个候选时，引用和分析工具会要求明确数据集。当前引用优先于可截断的摘要。
+- 助手逐次保存用量，保留失败或取消之前收到的记录。连续重复报错、六轮仍未取得最终答复、只收到空答复都会报告失败，撤销本轮未确认操作。
+- 聊天室分别记录进程状态、复核意见和人工验收。引用过长时保留首尾、截断提示及来源。自定义 API 用量会标明是否为估算。
+- Windows CLI 用当前用户的 DPAPI 保存新密钥。桌面沿用 Electron safeStorage，两端都能识别两种格式。旧格式的 CLI 读取仍需要 Electron 能正常启动。
+- 从仓库根目录运行 `npm test` 和 `npm run build`。随后用 `node tests/sidechat.cjs` 检查工具调用和用量，用 `node tests/room-desktop.cjs` 检查本地模拟接口、两端密钥互读、截断引用、验收与撤销。可通过 `EVIDENT_TEST_EXE` 为后者指定解压版可执行文件。全程使用临时数据目录。
 
 ### 0.7.0 开发版 · 失败续跑与结果追溯
 

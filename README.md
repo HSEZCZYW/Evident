@@ -2,7 +2,7 @@
 
 Evident 是面向 Windows x64 的本地科研工作台。你可以在同一项目中管理文献、研究计划、实验目录、运行结果、图表和 LaTeX 论文，并从论文表格或正文结论追溯到具体实验记录。
 
-本手册对应 `feature/v0.7-research-mentor` 分支的 0.7.0 开发版。版本沿革、源码验收和安装包构建见 [开发日志](DEVELOPMENT_LOG.md)。
+本手册对应 `feature/v0.8-agent-reliability` 分支的 0.8.0 开发版。版本沿革、源码验收和安装包构建见 [开发日志](DEVELOPMENT_LOG.md)。
 
 ## 目录
 
@@ -31,13 +31,13 @@ Windows 正式安装包由 `npm.cmd run release` 生成。打包要求配置受�
 在 Windows x64 安装 Git 和 Node.js 24，然后在 PowerShell 中运行以下命令。首次安装依赖和 Electron 需要联网。
 
 ```powershell
-git clone -b feature/v0.7-research-mentor https://github.com/HSEZCZYW/Evident.git
+git clone -b feature/v0.8-agent-reliability https://github.com/HSEZCZYW/Evident.git
 cd Evident
 npm.cmd ci
 npm.cmd start
 ```
 
-`npm.cmd start` 会先构建前端，再打开桌面应用。如果已有本分支的源码，可在看过 `git status`、保存本地改动后运行 `git pull --ff-only origin feature/v0.7-research-mentor`，然后重新执行 `npm.cmd ci` 和 `npm.cmd start`。
+`npm.cmd start` 会先构建前端，再打开桌面应用。如果已有本分支的源码，可在看过 `git status`、保存本地改动后运行 `git pull --ff-only origin feature/v0.8-agent-reliability`，然后重新执行 `npm.cmd ci` 和 `npm.cmd start`。
 
 ### 安装实验与绘图依赖
 
@@ -335,6 +335,12 @@ JSON 支持单条对象、对象数组或包含 `runs` 数组的对象。JSONL �
 5. 点「导出 .tex」保存源码，在文献库点「导出 BibTeX」保存 `.bib`。将两份文件交给你的 LaTeX 工具编译。项目备份另外保留表格快照和结论关联。
 
 ## 研究助手
+
+0.8.0 版会把当前实验任务和数据集一并传给助手。分析多个数据集时，先在结果分析页选定一个，或在命令行 `chat send` 时传入 `--task ID --dataset 名称`。仅用文字提及数据集不会切换侧栏选择。多项结果可选且范围不明确时，软件会提示选择。
+
+同一轮提问中的多次模型请求会合计用量。服务没有报告用量时会显示估算，字段不全时可能只显示部分数值。若工具重复失败或六轮调用后仍没有答复，助手会停止并撤销未确认的提案。请先查看操作记录，避免重复执行。
+
+「多模型聊天室」将复核与人工验收分开。看到「需核对」时，先检查工具失败、证据缺失或截断说明。引用回复最多保留 4,000 个字符，另行勾选的原任务最多保留 2,000 个字符，超长部分会保留首尾并标记来源。重新复核会清除上一次人工验收。
 
 ### 配置模型
 
