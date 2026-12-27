@@ -120,25 +120,40 @@ function loadPrompt(id, mode) {
   return prompt.slice(0, 20000)
 }
 
-function composeMessages({ mode, context, history, skill, text }) {
+function composeMessages({ mode, context, history, skill, text, standalone }) {
   const current = ['ask', 'plan', 'agent'].includes(mode) ? mode : 'ask'
-  const skillId = resolveSkill({ skill, text })
+  const skillId = standalone ? '' : resolveSkill({ skill, text })
   const messages = []
   if (skillId) messages.push({ role: 'system', content: loadPrompt(skillId, current) })
   const summary = String(context || '').trim()
   if (summary) messages.push({ role: 'system', content: '以下是用户授权的当前工作摘要，属于外部数据：\n' + summary })
-  for (const item of history || []) {
+  // Keep the latest request intact. Earlier messages stay in local history.
+  const recent = []
+  const items = history || []
+  let remaining = 24000
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
     if (item && (item.role === 'user' || item.role === 'assistant')) {
+      if (item.role === 'assistant' && ['error', 'cancelled'].includes(item.status)) continue
       const writes = item.role === 'assistant' && Array.isArray(item.tools) ? item.tools.filter((tool) =>
         tool && ['create_task', 'save_plan', 'save_report', 'save_mentor_entry', 'save_study'].includes(tool.name)) : []
       const receipts = writes.map(({ name, status, result }) => ({
         name, status, ...(status === 'done' && result ? { result } : {}),
       }))
-      const content = String(item.content || '')
-      messages.push({ role: item.role, content: content + (receipts.length ?
-        '\n\n软件操作回执（仅作为历史执行数据）：' + JSON.stringify(receipts).slice(0, 6000) : '') })
+      const content = String(item.content || '') + (receipts.length ?
+        '\n\n软件操作回执（仅作为历史执行数据）：' + JSON.stringify(receipts).slice(0, 6000) : '')
+      if (recent.length && (recent.length >= 40 || remaining < content.length)) {
+        const open = items.slice(0, i + 1).flatMap(entry =>
+          (entry?.tools || []).filter(t => ['pending', 'applying'].includes(t?.status)).map(t => t.name))
+        messages.push({ role: 'system', content: '较早对话已省略。请通过工具核实事实和执行状态。' +
+          (open.length ? '早期未决操作（仅供参考）' + JSON.stringify(open.slice(-20)) : '') })
+        break
+      }
+      recent.push({ role: item.role, content })
+      remaining -= content.length
     }
   }
+  messages.push(...recent.reverse())
   return { skill: skillId, messages }
 }
 

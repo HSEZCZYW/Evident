@@ -58,7 +58,8 @@ function stop(id) {
     old.client.end()
   }
 }
-async function connect(opts, store, verify, notify) {
+async function connect(opts, store, verify, notify, { sftpOnly = false, fingerprint, signal } = {}) {
+  signal?.throwIfAborted()
   const { Client } = require('ssh2')
   const { id, host, username, password, identity, passphrase } = opts
   const port = Number(opts.port)
@@ -74,6 +75,7 @@ async function connect(opts, store, verify, notify) {
   stop(id)
   sessions.set(id, session)
   const current = () => sessions.get(id) === session
+  const abort = () => { if (current()) stop(id) }
   const drop = () => {
     if (current()) {
       sessions.delete(id)
@@ -82,6 +84,8 @@ async function connect(opts, store, verify, notify) {
   }
   client.on('close', drop)
   try {
+    signal?.addEventListener('abort', abort, { once: true })
+    signal?.throwIfAborted()
     await new Promise((resolve, reject) => {
       client.on('error', (err) => {
         reject(err)
@@ -99,6 +103,7 @@ async function connect(opts, store, verify, notify) {
         hostVerifier(key, cb) {
           const signature = 'SHA256:' + hash(key)
           const known = store.pref(pref)
+          if (sftpOnly) return cb((known || fingerprint) === signature && (!fingerprint || fingerprint === signature))
           if (known) return cb(known === signature)
           verify(host + ':' + port, signature)
             .then((ok) => {
@@ -110,7 +115,12 @@ async function connect(opts, store, verify, notify) {
       })
     })
     session.sftp = await run(client, 'sftp')
+    session.sftp.on('error', () => client.end())
     session.home = await run(session.sftp, 'realpath', '.')
+    if (sftpOnly) {
+      if (!current()) throw Error('已断开连接')
+      return { name: session.name, home: session.home, profile }
+    }
     const channel = await run(client, 'shell', { term: 'xterm-256color', rows: 18, cols: 100 })
     session.channel = channel
     const decoder = new StringDecoder('utf8')
@@ -121,13 +131,14 @@ async function connect(opts, store, verify, notify) {
     })
     channel.on('error', () => client.end())
     channel.on('close', () => client.end())
-    session.sftp.on('error', () => client.end())
     if (!current()) throw Error('已断开连接')
     store.pref('ssh:' + id, JSON.stringify(profile))
     return { name: session.name, home: session.home, profile }
   } catch (e) {
     if (current()) stop(id)
     throw e
+  } finally {
+    signal?.removeEventListener('abort', abort)
   }
 }
 

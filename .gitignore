@@ -3,6 +3,7 @@ dist/
 release/
 release-*/
 .local/
+.audit/
 /.cursor/skills/
 backups/
 coverage/

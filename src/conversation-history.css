@@ -1,0 +1,129 @@
+.research-view > .inner:has(> .conversation-history) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 380px;
+}
+.conversation-history {
+  display: grid;
+  grid-template-columns: clamp(238px, 30%, 345px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.conversation-index, .conversation-detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.conversation-index {
+  padding: 12px 8px;
+  gap: 10px;
+  border-right: 1px solid var(--edge);
+  background: var(--chrome);
+}
+.conversation-index .conversation-search { flex: none; width: calc(100% - 8px); margin-inline: 4px; }
+.conversation-groups, .conversation-transcript { overflow: auto; min-height: 0; }
+.conversation-group { margin-bottom: 6px; min-width: 0; }
+.conversation-group-head { display: flex; align-items: center; }
+.conversation-index button, .chat-scope button {
+  min-width: 0;
+  text-align: left;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.conversation-add { display: grid; padding: 7px; color: var(--dim); }
+.conversation-project {
+  display: grid;
+  align-items: center;
+  flex: 1;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 7px;
+  padding: 7px 5px;
+}
+.conversation-project svg:nth-child(2) { color: var(--accent); }
+.conversation-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  width: 100%;
+  padding: 9px 9px 9px 27px;
+}
+.conversation-index b, .conversation-index small, .chat-scope button, .conversation-title h2 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-history small, .conversation-note { font-size: 12px; color: var(--dim); }
+.conversation-index button:hover, .chat-scope button:hover { background: #ffffff0b; }
+.conversation-index .conversation-entry[aria-current='true'] {
+  background: #538df529;
+  box-shadow: inset 3px 0 var(--accent);
+}
+.conversation-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--edge);
+}
+.conversation-title > div { min-width: 0; overflow-wrap: anywhere; }
+.conversation-title h2 { margin: 0 0 4px; font-size: 16px; }
+.conversation-title button { flex-shrink: 0; }
+.conversation-transcript { flex: 1; padding: clamp(12px, 2.5cqw, 30px); }
+.conversation-message { padding: 14px 16px; margin: 0 0 12px; overflow-wrap: anywhere; }
+.conversation-message.user {
+  background: var(--chrome);
+  border-radius: 9px;
+  margin-left: 7%;
+}
+.conversation-message .agent-markdown { margin-top: 10px; overflow-x: auto; }
+.conversation-message > p, .conversation-tool p { white-space: pre-wrap; margin: 8px 0 0; }
+.conversation-reference { border-left: 2px solid var(--accent); padding-left: 12px; }
+.conversation-note { margin: 6px 0 12px 28px; }
+.conversation-tool { margin-top: 8px; }
+.conversation-tool pre { white-space: pre-wrap; }
+.conversation-error { margin: 10px 18px; color: #ffa38b; }
+.conversation-detail > .empty { margin: auto; }
+.chat-identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 9px;
+  color: var(--dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.chat-identity strong { font-size: 13px; color: var(--accent); }
+.user .chat-identity strong { color: inherit; }
+.chat-identity b { color: #dedfe4; font-weight: 500; }
+.chat-identity .chat-effort { background: #8ab4ff1c; color: #a8c8ff; padding: 2px 6px; border-radius: 4px; }
+.chat-identity time { margin-left: auto; }
+.chat-scope {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+}
+.sidechat .chat-scope { margin: 0 12px 6px; }
+.chat-scope button { flex: 1; padding: 5px 10px; text-align: center; color: var(--dim); }
+.model-room .chat-scope button { flex: 0 1 auto; max-width: 155px; }
+.chat-scope button[aria-pressed='true'] { background: #538df529; color: #b9d4ff; }
+@container workspace (max-width: 680px) {
+  .conversation-history { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(125px, 34%) minmax(0, 1fr); }
+  .conversation-index { border-right: 0; border-bottom: 1px solid var(--edge); padding: 6px; gap: 4px; }
+  .conversation-title { flex-wrap: wrap; padding: 10px; gap: 6px; }
+  .conversation-message.user { margin-left: 0; }
+}

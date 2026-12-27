@@ -246,6 +246,10 @@ def main():
 
 
 if __name__ == "__main__":
+    # The desktop and CLI read redirected output as UTF-8 on every platform.
+    for stream in (sys.stdout, sys.stderr):
+        if not stream.isatty():
+            stream.reconfigure(encoding="utf-8")
     try:
         sys.exit(main())
     except (OSError, ValueError, TypeError, KeyError) as error:

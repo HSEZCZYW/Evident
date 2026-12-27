@@ -15,9 +15,13 @@ const { flow, watchProject, scheduleSync, stopProject, disposeFlow } = require('
 const zotero = require('./zotero.cjs')
 const studio = require('./studio.cjs')
 const agent = require('./agent/index.cjs')
+const general = require('./chat-scope.json')
 const dshChat = require('./dsh-chat.cjs')
+const { createRoom } = require('./model-room.cjs')
+const { createProviders } = require('./room-providers.cjs')
+const { historyList, historyShow } = require('./conversation-history.cjs')
 const approvedScripts = new Set()
-let win, store, queue
+let win, store, queue, modelRoom
 if (process.env.EVIDENT_TEST_DIR) app.setPath('userData', process.env.EVIDENT_TEST_DIR)
 
 async function openFile(extensions, name) {
@@ -232,12 +236,14 @@ async function handle(action, data) {
         detail: '项目：' + project.name + '\n脚本：' + script + '\n脚本将在当前用户权限下串行运行。',
       })
       if (!choice.response) return { submitted: 0 }
-      const current = store.get(id)
-      const currentStudy = (current.studies || []).find((item) => item.id === study.id)
-      const next = studyBatch(currentStudy, current, store.jobs(id), data.retryFailed === true)
-      if (JSON.stringify(items) !== JSON.stringify(next)) throw Error('实验状态已变化，请重新核对待提交项')
-      queue.enqueue(id, next)
-      return { submitted: next.length }
+      return store.transaction(() => {
+        const current = store.get(id)
+        const currentStudy = (current.studies || []).find((item) => item.id === study.id)
+        const next = studyBatch(currentStudy, current, store.jobs(id), data.retryFailed === true)
+        if (JSON.stringify(items) !== JSON.stringify(next)) throw Error('实验状态已变化，请重新核对待提交项')
+        queue.enqueue(id, next)
+        return { submitted: next.length }
+      })
     }
     case 'enqueue': {
       const paths = [...new Set(data.items.filter((x) => !x.builtin).map((x) => x.script))]
@@ -320,14 +326,26 @@ async function handle(action, data) {
     }
     case 'doi':
       return shell.openExternal('https://doi.org/' + encodeURI(data.doi))
-    case 'agent':
-      return agent.handle(data, {
+    case 'agent': {
+      const result = await agent.handle(data, {
         store,
         win,
         userData: app.getPath('userData'),
         studio,
         fetchImpl: (url, opts) => net.fetch(url, opts),
       })
+      if (['renameSession', 'removeSession', 'confirmTool', 'denyTool'].includes(data.op) && !win.isDestroyed())
+        win.webContents.send('agent', { type: 'sessions', projectId: id })
+      return result
+    }
+    case 'modelRoom':
+      if (id !== general.id) store.get(id)
+      return modelRoom.handle(data)
+    case 'conversationHistory':
+      if (data.op === 'list') return historyList(store)
+      if (!['chat', 'room'].includes(data.source)) throw Error('无效的会话来源')
+      if (data.op === 'show') return historyShow(store, { source: data.source, project: data.project, id: data.conversation })
+      throw Error('无效的会话历史操作')
     case 'dshChat':
       return dshChat.ask({
         userData: app.getPath('userData'),
@@ -379,6 +397,17 @@ function launch() {
   Menu.setApplicationMenu(null)
   store = new Store(path.join(app.getPath('userData'), 'research.sqlite'))
   agent.attach(store)
+  const userData = app.getPath('userData')
+  modelRoom = createRoom({
+    db: store.db,
+    userData,
+    providers: createProviders({ userData, fetchImpl: (url, opts) => net.fetch(url, opts) }),
+    notify: (id) => {
+      if (win && !win.isDestroyed()) win.webContents.send('model-room', id)
+    },
+    pickDirectory: async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory'] })).filePaths[0],
+    pickGrok: () => openFile(process.platform === 'win32' ? ['exe'] : ['*'], 'Grok Build CLI'),
+  })
   queue = new Queue(store, (id) => {
     if (!win.isDestroyed()) win.webContents.send('update', id)
   })
@@ -427,7 +456,24 @@ function launch() {
   win.loadFile(path.join(__dirname, '../dist/index.html'))
   const initial = store.pref('current') || store.list()[0]?.id
   if (initial) activate(initial)
+  // SQLite increments data_version for commits from other connections, including the CLI.
+  const dataVersion = store.db.prepare('PRAGMA data_version')
+  let version = dataVersion.get().data_version
+  const refreshExternal = setInterval(() => {
+    const next = dataVersion.get().data_version
+    if (next === version) return
+    version = next
+    if (activeId && !win.isDestroyed()) {
+      win.webContents.send('update', activeId)
+      win.webContents.send('model-room', activeId)
+      win.webContents.send('model-room', general.id)
+      win.webContents.send('agent', { type: 'external', projectId: general.id })
+      win.webContents.send('agent', { type: 'external', projectId: activeId })
+    }
+  }, 1000)
   win.once('closed', () => {
+    clearInterval(refreshExternal)
+    modelRoom.dispose()
     disposeRunners()
     disposeFlow()
     for (const id of sessions.keys()) stop(id)

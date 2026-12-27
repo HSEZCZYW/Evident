@@ -1,18 +1,24 @@
 {
   "name": "evident-workbench",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "productName": "Evident",
   "description": "本地科研工作台",
   "author": "Evident",
   "main": "desktop/main.cjs",
+  "bin": {
+    "evident": "bin/evident.cjs"
+  },
   "scripts": {
     "start": "npm run build && electron .",
     "build": "vite build",
     "test": "node --test tests/*.test.cjs",
-    "release": "npm run build && electron-builder --win nsis --x64 --publish never"
+    "evident": "node bin/evident.cjs",
+    "release": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "release:local": "npm run release -- -c.forceCodeSigning=false -c.win.signExecutable=false -c.directories.output=release/local -c.nsis.artifactName=Evident-Local-Setup.exe"
   },
   "dependencies": {
+    "bibtex-parse-js": "0.0.23",
     "node-pty": "1.1.0",
     "papaparse": "^5.5.3",
     "ssh2": "^2.0.0"
@@ -22,7 +28,6 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-search": "0.16.0",
     "@xterm/xterm": "^6.0.0",
-    "bibtex-parse-js": "0.0.23",
     "electron": "45.8.2",
     "electron-builder": "^26.0.12",
     "html-to-image": "^1.11.13",
@@ -43,6 +48,7 @@
     }
   },
   "build": {
+    "forceCodeSigning": true,
     "npmRebuild": false,
     "asarUnpack": [
       "node_modules/node-pty/prebuilds/win32-x64/**"
@@ -58,13 +64,13 @@
       "output": "release"
     },
     "files": [
+      "bin/**",
       "dist/**",
       "desktop/**",
       "bench/**",
       "package.json"
     ],
     "win": {
-      "signExecutable": false,
       "target": "nsis",
       "icon": "build/icon.ico"
     },

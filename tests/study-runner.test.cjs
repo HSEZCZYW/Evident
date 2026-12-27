@@ -44,10 +44,11 @@ test('批量脚本预览、并行隔离、失败补跑、结果导入与版本�
   const runner = path.resolve('desktop/study_runner.py')
   const run = (...flags) => spawnSync(process.env.PYTHON || 'python',
     [runner, '--manifest', manifest, '--script', script, '--output', output, '--workers', '2', '--devices', '0,1', ...flags],
-    { encoding: 'utf8', timeout: 20000 })
+    { encoding: 'utf8', timeout: 20000, env: { ...process.env, PYTHONIOENCODING: 'cp1252' } })
   const exports = () => fs.readdirSync(output).filter((name) => name.endsWith('.jsonl'))
   const preview = run()
   assert.equal(preview.status, 0, preview.stderr)
+  assert.match(preview.stdout, /测试并行/)
   assert.equal(fs.existsSync(output), false)
   assert.match(preview.stdout, /Preview only/)
   const first = run('--execute')

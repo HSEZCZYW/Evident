@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { Claims } from './Claims'
-import bibtex from 'bibtex-parse-js'
+import { bibEntry, newPapers, parseBib, paperIdentity as identity } from '../desktop/bibliography.mjs'
 import {
   Plus,
   BookOpen,
@@ -129,24 +129,6 @@ export function PlanEdit({ data }) {
   )
 }
 
-function identity(x) {
-  return (x.doi || x.title).trim().toLowerCase()
-}
-function bibEntry(p) {
-  const fields = { ...p.raw, title: p.title, author: p.authors, year: p.year, doi: p.doi }
-  return (
-    '@' +
-    (p.entryType || 'article') +
-    '{' +
-    (p.cite || 'ref' + p.id.slice(0, 8)) +
-    ',\n' +
-    Object.entries(fields)
-      .filter(([, v]) => v)
-      .map(([k, v]) => '  ' + k + ' = {' + v + '}')
-      .join(',\n') +
-    '\n}'
-  )
-}
 export function Library() {
   const { p, open, change, toast } = useApp()
   const [q, setQ] = useState('')
@@ -159,11 +141,7 @@ export function Library() {
   const seen = new Set(p.papers.map(identity))
   async function add(rows) {
     if (!rows) return
-    const fresh = rows.filter((x) => {
-      if (seen.has(identity(x))) return false
-      seen.add(identity(x))
-      return true
-    })
+    const fresh = newPapers(p.papers, rows)
     if (fresh.length) await change('papers', [...fresh, ...p.papers])
     toast('已添加 ' + fresh.length + ' 篇，跳过 ' + (rows.length - fresh.length) + ' 篇重复文献')
   }
@@ -202,22 +180,7 @@ export function Library() {
           onClick={async () => {
             const text = await invoke('bib')
             if (!text) return
-            const entries = bibtex.toJSON(text).filter((e) => e.entryTags?.title)
-            if (!entries.length) throw Error('找不到含标题的文献记录')
-            await add(
-              entries.map(({ citationKey, entryType, entryTags: t }) =>
-                item({
-                  title: t.title,
-                  authors: t.author || '',
-                  year: t.year || '',
-                  doi: t.doi || '',
-                  cite: citationKey,
-                  notes: '',
-                  raw: t,
-                  entryType,
-                }),
-              ),
-            )
+            await add(parseBib(text).map(item))
           }}
         >
           导入 BibTeX

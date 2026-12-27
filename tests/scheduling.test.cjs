@@ -455,6 +455,21 @@ test('inspectTask 与 summarizeItems 符合任务列表契约并排除 .plot.jso
   assert.equal(viaHelper.finished, true)
 })
 
+test('local inspection keeps the selected root when the OS expands a directory alias', async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-alias-'))
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const actual = path.join(base, 'full directory name')
+  const root = path.join(base, 'alias')
+  fs.mkdirSync(path.join(actual, 'results'), { recursive: true })
+  fs.writeFileSync(path.join(actual, 'results', 'runs.csv'), 'dataset,method,seed,ACC\nD,M,1,0.8\n')
+  fs.symlinkSync(actual, root, process.platform === 'win32' ? 'junction' : 'dir')
+  const store = makeStore({ id: 'p', tasks: [{ id: 't', title: 'Local', path: root, remote: '' }], runs: [] })
+  const summary = await flow({ id: 'p', op: 'inspectTask', taskId: 't' }, { store, win: null })
+  assert.equal(summary.items[0].relative, 'results/runs.csv')
+  assert.equal(summary.items[0].path, path.join(root, 'results', 'runs.csv'))
+  assert.equal(summary.items[0].sourcePath, summary.items[0].path)
+})
+
 test('stale 按完整路径精确匹配且忽略绘图配置', () => {
   const task = { id: 't1' }
   const oldHash = 'old'

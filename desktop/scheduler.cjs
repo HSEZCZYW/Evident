@@ -59,23 +59,26 @@ function updateRuntime(store, projectId, taskId, patch, guard) {
   return store.save(project)
 }
 
-async function executeSync(store, projectId, taskId, win) {
+async function executeSync(store, projectId, taskId, win, { mirrorRoot, expectedTask } = {}) {
   const project = store.get(projectId)
   const task = (project.tasks || []).find((item) => item && item.id === taskId)
-  const snapshot = task ? { id: task.id, remote: task.remote, path: task.path } : null
+  const snapshot = task ? { id: task.id, remote: task.remote, path: task.path, lastSync: task.lastSync } : null
   const guard = snapshot
     ? (latest) =>
         latest &&
         latest.id === taskId &&
         latest.remote === snapshot.remote &&
-        latest.path === snapshot.path
+        latest.path === snapshot.path &&
+        latest.lastSync === snapshot.lastSync
     : () => false
   try {
     if (!task) throw Error('找不到任务')
     if (!task.remote) throw Error('该任务未绑定远程目录')
+    if (expectedTask && (task.remote !== expectedTask.remote || task.path !== expectedTask.path))
+      throw Error('任务绑定已变化，请重新确认同步目标')
     const mirror = loadMirror()
     if (!mirror || typeof mirror.syncMirror !== 'function') throw Error('镜像同步模块不可用')
-    const result = await mirror.syncMirror(store, projectId, task)
+    const result = await mirror.syncMirror(store, projectId, task, { mirrorRoot })
     if (!result || typeof result !== 'object') throw Error('同步结果无效')
     const mirrorPath =
       typeof result.mirror === 'string' && result.mirror.trim() ? result.mirror : task.mirror || ''
@@ -96,6 +99,7 @@ async function executeSync(store, projectId, taskId, win) {
       guard,
     )
     if (updated) notify(win, projectId)
+    if (!updated && expectedTask) throw Error('任务同步状态已更新，请重新检查')
     return { mirror: mirrorPath, copied, summary: result.summary }
   } catch (error) {
     const message = errorMessage(error)
@@ -107,11 +111,11 @@ async function executeSync(store, projectId, taskId, win) {
   }
 }
 
-function runSync(store, projectId, taskId, win) {
+function runSync(store, projectId, taskId, win, options) {
   const key = keyOf(store, projectId, taskId)
   const current = inflight.get(key)
   if (current) return current
-  const promise = executeSync(store, projectId, taskId, win)
+  const promise = executeSync(store, projectId, taskId, win, options)
   inflight.set(key, promise)
   const clear = () => {
     if (inflight.get(key) === promise) inflight.delete(key)

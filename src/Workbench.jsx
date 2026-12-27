@@ -135,6 +135,8 @@ export function ProjectPane({ page, nav, toggle, resize }) {
             <ChevronDown size={14} />
           </button>
           {row('home')}
+          {row('model-room')}
+          {row('conversation-history')}
           {groups.map(([group, ids]) => {
             const shut = folded.includes(group)
             return (

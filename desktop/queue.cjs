@@ -5,9 +5,10 @@ const { checkMetrics } = require('./domain.mjs')
 const { record, stamp, synthetic, sha } = require('./store.cjs')
 
 class Queue {
-  constructor(store, update) {
+  constructor(store, update, { cliPid } = {}) {
     this.store = store
     this.update = update
+    this.cliPid = cliPid
     this.waiting = []
     this.current = null
   }
@@ -33,23 +34,35 @@ class Queue {
         version,
         taskId: taskId || '',
         ...(studyId ? { studyId } : {}),
+        ...(this.cliPid ? { cliPid: this.cliPid } : {}),
         status: 'pending',
         log: '',
       })
     })
     this.store.transaction(() => batch.forEach((j) => this.store.job(j)))
     this.waiting.push(...batch)
+    if (!this.cancelTimer) {
+      this.cancelTimer = setInterval(() => {
+        for (const { id } of [...this.waiting, ...(this.current ? [this.current.job] : [])])
+          if (this.store.jobCancelRequested(id)) this.stop(id)
+      }, 300)
+      this.cancelTimer.unref()
+    }
     this.update(id)
     this.next()
+    return batch.map((job) => job.id)
   }
   stop(id) {
     const i = this.waiting.findIndex((j) => j.id === id)
     if (i >= 0) {
       const [job] = this.waiting.splice(i, 1)
       job.status = 'cancelled'
-      this.store.job(job)
+      this.store.transaction(() => {
+        this.store.job(job)
+        this.store.clearJobCancel(id)
+      })
       this.update(job.project)
-    } else if (this.current?.job.id === id) {
+    } else if (this.current?.job.id === id && this.current.job.status !== 'cancelled') {
       const { job, child } = this.current
       job.status = 'cancelled'
       if (child?.pid) {
@@ -67,7 +80,14 @@ class Queue {
     }
   }
   next() {
-    if (this.current || !this.waiting.length || this.closing) return
+    if (this.current || this.closing) return
+    while (this.waiting.length && this.store.jobCancelRequested(this.waiting[0].id))
+      this.stop(this.waiting[0].id)
+    if (!this.waiting.length) {
+      clearInterval(this.cancelTimer)
+      this.cancelTimer = null
+      return
+    }
     const job = this.waiting.shift()
     this.current = { job }
     job.status = 'running'
@@ -79,7 +99,10 @@ class Queue {
   async execute(job) {
     const { script, method, dataset, seed, params, project } = job
     try {
-      if (job.status === 'cancelled') return
+      if (job.status === 'cancelled' || this.store.jobCancelRequested(job.id)) {
+        job.status = 'cancelled'
+        return
+      }
       let result
       if (job.builtin) result = synthetic(method, dataset, seed)
       else {
@@ -140,6 +163,10 @@ class Queue {
       if (job.taskId) result.taskId = job.taskId
       if (job.studyId) result.studyId = job.studyId
       this.store.transaction(() => {
+        if (this.store.jobCancelRequested(job.id)) {
+          job.status = 'cancelled'
+          return
+        }
         this.store.change(project, { field: 'append', value: [result] })
         job.status = 'done'
         job.finished = stamp()
@@ -152,7 +179,10 @@ class Queue {
       }
     } finally {
       job.finished = stamp()
-      this.store.job(job)
+      this.store.transaction(() => {
+        this.store.job(job)
+        this.store.clearJobCancel(job.id)
+      })
       this.current = null
       this.update(project)
       this.next()

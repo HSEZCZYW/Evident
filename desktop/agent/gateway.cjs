@@ -25,6 +25,7 @@ function normalizeSettings(input = {}) {
     provider,
     baseUrl: String(input.baseUrl || defaultBaseUrl(provider)).replace(/\/+$/, ''),
     model: String(input.model || defaultModel(provider)).trim() || defaultModel(provider),
+    effort: ['low', 'medium', 'high', 'xhigh'].includes(input.effort) ? input.effort : 'default',
     temperature: Number.isFinite(temperature) ? Math.min(2, Math.max(0, temperature)) : DEFAULTS.temperature,
     maxTokens: Number.isInteger(maxTokens) && maxTokens > 0 ? Math.min(32000, maxTokens) : DEFAULTS.maxTokens,
     stream: input.stream !== false,
@@ -115,21 +116,37 @@ function finishedToolCalls(acc) {
     .filter((call) => call.name)
 }
 
-function usageFrom(json) {
-  const usage = json && json.usage
-  if (!usage || typeof usage !== 'object') return null
-  const promptTokens = Number(usage.prompt_tokens ?? usage.promptTokens)
-  const completionTokens = Number(usage.completion_tokens ?? usage.completionTokens)
-  const totalTokens = Number(usage.total_tokens ?? usage.totalTokens)
-  if (![promptTokens, completionTokens, totalTokens].some(Number.isFinite)) return null
-  return {
-    promptTokens: Number.isFinite(promptTokens) ? promptTokens : 0,
-    completionTokens: Number.isFinite(completionTokens) ? completionTokens : 0,
-    totalTokens: Number.isFinite(totalTokens)
-      ? totalTokens
-      : (Number.isFinite(promptTokens) ? promptTokens : 0) + (Number.isFinite(completionTokens) ? completionTokens : 0),
-    estimated: false,
+// Only retain explicit response fields, never internal reasoning or arbitrary provider data.
+function reportedProfile(json) {
+  const clean = (value) => typeof value === 'string' ? redact(value).trim().slice(0, 150) : ''
+  const model = clean(json?.model || json?.model_id)
+  const effort = clean(json?.reasoning_effort || json?.reasoning?.effort || json?.reasoningEffort)
+  return { ...(model && { reportedModel: model }), ...(effort && { reportedEffort: effort }) }
+}
+
+function tokenCount(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null
+  if (typeof value === 'string' && value.trim()) {
+    const number = Number(value)
+    return Number.isFinite(number) && number >= 0 ? number : null
   }
+  return null
+}
+
+// Preserve only token fields actually reported by the endpoint; unknown fields stay unknown, not zero.
+function usageFrom(json) {
+  const raw = json?.usage
+  if (!raw || typeof raw !== 'object') return null
+  const promptTokens = tokenCount(raw.prompt_tokens ?? raw.promptTokens)
+  const completionTokens = tokenCount(raw.completion_tokens ?? raw.completionTokens)
+  const totalTokens = tokenCount(raw.total_tokens ?? raw.totalTokens)
+  const usage = {}
+  if (promptTokens !== null) usage.promptTokens = promptTokens
+  if (completionTokens !== null) usage.completionTokens = completionTokens
+  if (totalTokens !== null) usage.totalTokens = totalTokens
+  else if (promptTokens !== null && completionTokens !== null) usage.totalTokens = promptTokens + completionTokens
+  if (!Object.keys(usage).length) return null
+  return { ...usage, estimated: false }
 }
 
 function estimateUsage(messages, answer) {
@@ -201,7 +218,7 @@ function mockToolCalls(asked) {
   return []
 }
 
-async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta, tools }) {
+async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta, tools, providerDefaults }) {
   const config = normalizeSettings(settings)
   if (config.provider === 'mock') return mockComplete({ messages, signal, onDelta, stream: config.stream })
   if (!apiKey && config.provider !== 'ollama') throw Error('请先保存该模型的 API Key')
@@ -211,12 +228,15 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
   if (apiKey) headers.Authorization = 'Bearer ' + apiKey
   const body = {
     model: config.model,
-    temperature: config.temperature,
-    max_tokens: config.maxTokens,
     stream: config.stream,
     messages,
   }
+  if (!providerDefaults) {
+    body.temperature = config.temperature
+    body.max_tokens = config.maxTokens
+  }
   if (Array.isArray(tools) && tools.length) body.tools = tools
+  if (config.effort !== 'default') body.reasoning_effort = config.effort
   const response = await fetchFn(endpoint(config), {
     method: 'POST',
     headers,
@@ -229,6 +249,7 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
     const text = deltaFrom(json) || (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || ''
     return {
       text: String(text || ''),
+      ...reportedProfile(json),
       usage: usageFrom(json) || estimateUsage(messages, text),
       toolCalls: toolCallsFrom(json),
     }
@@ -243,15 +264,16 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
   let text = ''
   let usage = null
   const toolAcc = []
+  const profile = {}
   while (true) {
     if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
     const { done, value } = await reader.read()
-    if (done) break
-    const parsed = parseSseChunk(rest + decoder.decode(value, { stream: true }))
+    const parsed = parseSseChunk(rest + decoder.decode(value, { stream: !done }) + (done ? '\n' : ''))
     rest = parsed.rest
     for (const event of parsed.events) {
       if (event.done) continue
       if (event.error) throw Error(event.error)
+      Object.assign(profile, reportedProfile(event.json))
       const piece = deltaFrom(event.json)
       const nextUsage = usageFrom(event.json)
       const choice = event.json && event.json.choices && event.json.choices[0]
@@ -259,11 +281,12 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
       if (nextUsage) usage = nextUsage
       if (piece) {
         text += piece
-        if (onDelta) onDelta(piece, text)
+        if (onDelta) onDelta(piece, text, profile)
       }
     }
+    if (done) break
   }
-  return { text, usage: usage || estimateUsage(messages, text), toolCalls: finishedToolCalls(toolAcc) }
+  return { text, ...profile, usage: usage || estimateUsage(messages, text), toolCalls: finishedToolCalls(toolAcc) }
 }
 
 function startRequest(requestId) {
@@ -293,6 +316,7 @@ function isActive(requestId) {
 module.exports = {
   DEFAULTS,
   normalizeSettings,
+  reportedProfile,
   parseSseChunk,
   toolCallsFrom,
   complete,

@@ -69,16 +69,27 @@ function attachSessions(db) {
   `)
   const columns = db.prepare('PRAGMA table_info(agent_messages)').all()
   if (!columns.some((column) => column.name === 'tools')) db.exec('ALTER TABLE agent_messages ADD COLUMN tools TEXT')
+  if (!columns.some((column) => column.name === 'meta')) db.exec('ALTER TABLE agent_messages ADD COLUMN meta TEXT')
 }
 
-function recoverInterrupted(db) {
-  const rows = db.prepare("SELECT id, content, tools FROM agent_messages WHERE role='assistant' AND status IN ('pending','streaming')").all()
+function recoverInterrupted(db, live = new Set(), confirmed = new Set()) {
+  const rows = db.prepare("SELECT id, content, tools, request_id FROM agent_messages WHERE role='assistant' AND status IN ('pending','streaming')").all()
   const update = db.prepare("UPDATE agent_messages SET status='error', content=?, tools=? WHERE id=?")
   for (const row of rows) {
+    if (live.has(row.request_id)) continue
     const tools = parseJson(row.tools, [])
     const safe = Array.isArray(tools) ? tools.map((entry) => entry?.status === 'pending' ?
       { ...entry, status: 'denied' } : entry) : []
     update.run((row.content || '') + '\n\n应用退出，生成已中断。', JSON.stringify(safe), row.id)
+  }
+  const attempts = db.prepare("SELECT id,project,session,tools FROM agent_messages WHERE status='done' AND tools LIKE ?")
+    .all('%"status":"applying"%')
+  const mark = db.prepare('UPDATE agent_messages SET tools=? WHERE id=?')
+  for (const row of attempts) {
+    if (confirmed.has(JSON.stringify([row.project, row.session]))) continue
+    const tools = parseJson(row.tools, [])
+    if (Array.isArray(tools)) mark.run(JSON.stringify(tools.map((entry) => entry?.status === 'applying'
+      ? { ...entry, status: 'error', result: '应用退出，操作结果需核对。' } : entry)), row.id)
   }
 }
 
@@ -105,6 +116,7 @@ function rowMessage(row) {
     requestId: row.request_id || '',
     usage: parseJson(row.usage, null),
     tools: parseJson(row.tools, []),
+    meta: parseJson(row.meta, null),
   }
 }
 
@@ -170,7 +182,7 @@ function renameSession(db, projectId, sessionId, title) {
 function getSession(db, projectId, sessionId) {
   const session = rowSession(getSessionRow(db, projectId, sessionId))
   const messages = db
-    .prepare('SELECT * FROM agent_messages WHERE project=? AND session=? ORDER BY created ASC')
+    .prepare('SELECT * FROM agent_messages WHERE project=? AND session=? ORDER BY created ASC, rowid ASC')
     .all(projectId, sessionId)
     .map(rowMessage)
   return stripSecrets({ ...session, messages })
@@ -192,9 +204,10 @@ function appendMessage(db, projectId, sessionId, message) {
     request_id: typeof message.requestId === 'string' ? message.requestId : '',
     usage: cleanUsage(message.usage),
     tools: Array.isArray(message.tools) ? message.tools : [],
+    meta: message.meta ? JSON.stringify(stripSecrets(message.meta)) : null,
   }
   db.prepare(
-    'INSERT INTO agent_messages(id, session, project, role, content, status, created, request_id, usage, tools) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    'INSERT INTO agent_messages(id, session, project, role, content, status, created, request_id, usage, tools, meta) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
   ).run(
     row.id,
     row.session,
@@ -206,6 +219,7 @@ function appendMessage(db, projectId, sessionId, message) {
     row.request_id,
     row.usage ? JSON.stringify(row.usage) : null,
     row.tools.length ? JSON.stringify(row.tools) : null,
+    row.meta,
   )
   db.prepare('UPDATE agent_sessions SET updated=? WHERE id=? AND project=?').run(
     new Date().toISOString(),
@@ -234,11 +248,12 @@ function updateMessage(db, projectId, sessionId, messageId, patch) {
     usage: patch && Object.hasOwn(patch, 'usage') ? cleanUsage(patch.usage) : parseJson(current.usage, null),
     tools: patch && Object.hasOwn(patch, 'tools') ? (Array.isArray(patch.tools) ? patch.tools : []) : parseJson(current.tools, []),
   }
-  db.prepare('UPDATE agent_messages SET content=?, status=?, usage=?, tools=? WHERE id=? AND project=? AND session=?').run(
+  db.prepare('UPDATE agent_messages SET content=?, status=?, usage=?, tools=?, meta=? WHERE id=? AND project=? AND session=?').run(
     next.content,
     next.status,
     next.usage ? JSON.stringify(next.usage) : null,
     next.tools.length ? JSON.stringify(next.tools) : null,
+    patch?.meta ? JSON.stringify(stripSecrets({ ...parseJson(current.meta, {}), ...patch.meta })) : current.meta,
     messageId,
     projectId,
     sessionId,

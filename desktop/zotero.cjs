@@ -9,7 +9,7 @@ async function api(route) {
   if (!res.ok) throw Error('Zotero 返回 ' + res.status + '，请检查本地附件')
   return res
 }
-async function sync(papers) {
+async function loadLibrary() {
   const docs = [],
     pdfs = new Map()
   for (let start = 0; ; start += 100) {
@@ -35,6 +35,9 @@ async function sync(papers) {
     if (rows.length < 100 || start + rows.length >= Number(res.headers.get('Total-Results') || Infinity))
       break
   }
+  return { docs, pdfs }
+}
+function mergeLibrary(papers, { docs, pdfs }) {
   const keys = new Map(papers.map((x, i) => [x.zotero, i]))
   const matches = new Map(
     papers.flatMap((x, i) =>
@@ -70,4 +73,7 @@ async function attachment(key) {
   const res = await api('/' + key + '/file/view/url')
   return fileURLToPath((await res.text()).trim())
 }
-module.exports = { sync, attachment }
+async function sync(papers) {
+  return mergeLibrary(papers, await loadLibrary())
+}
+module.exports = { sync, attachment, loadLibrary, mergeLibrary }

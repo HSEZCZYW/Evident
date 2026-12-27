@@ -16,4 +16,9 @@ contextBridge.exposeInMainWorld('evident', {
     ipcRenderer.on('agent', listener)
     return () => ipcRenderer.removeListener('agent', listener)
   },
+  subscribeRoom: (fn) => {
+    const listener = (_, id) => fn(id)
+    ipcRenderer.on('model-room', listener)
+    return () => ipcRenderer.removeListener('model-room', listener)
+  },
 })
