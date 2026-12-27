@@ -17,6 +17,8 @@ import {
 import { Button, Field, useApp, invoke } from '../ui'
 import { checks, latex, scopedRuns, summarize } from '../../desktop/domain.mjs'
 import { MarkdownMessage } from './MarkdownMessage'
+import { ChatIdentity } from '../ChatIdentity'
+import general from '../../desktop/chat-scope.json'
 import './agent.css'
 
 const MODES = [
@@ -27,8 +29,10 @@ const MODES = [
 const PLACEHOLDER = '规划、分析，/ 技能，@ 上下文'
 const FOLLOWUPS = ['总结今日研究', '比较当前两种方法', '检查缺失种子']
 
-export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate }) {
-  const { p, runs, dataset, task, taskId } = useApp()
+export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate, requestedSession, standalone, onScopeChange }) {
+  const app = useApp()
+  const { p, runs, dataset, task, taskId } = standalone
+    ? { p: general, runs: [], taskId: '' } : app
   const scoped = scopedRuns(runs, taskId)
   const names = [...new Set(scoped.map((r) => r.dataset))]
   const currentDataset = names.includes(dataset) ? dataset : names[0]
@@ -39,7 +43,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
       )
     : { rows: [], metrics: [], dataset: '' }
   const notes = table.rows.length ? checks(table, p.directions).join('\n') : '还没有可分析的实验记录。'
-  const context = [
+  const context = standalone ? '' : [
     task ? '当前任务：' + task.title : '当前范围：' + (taskId || '全项目'),
     '数据集：' + (currentDataset || '无'),
     notes,
@@ -80,12 +84,16 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
   const usage = [...messages].reverse().find((item) => item.usage)?.usage
   const lastAssistant = [...messages].reverse().find((item) => item.role === 'assistant' && item.status === 'done')
 
+  useEffect(() => {
+    if (requestedSession?.project === p.id) refresh(requestedSession.session).catch((error) => setError(error.message))
+  }, [requestedSession, p.id])
+
   async function refresh(sessionId) {
     const projectId = p.id
     const boot = await invoke('agent', { id: projectId, op: 'bootstrap' })
     if (projectRef.current !== projectId) return null
     setSettings(boot.settings)
-    setSkills(boot.skills || [])
+    setSkills(standalone ? [] : boot.skills || [])
     setSessions(boot.sessions || [])
     const current = sessionId
       ? await invoke('agent', { id: projectId, op: 'getSession', sessionId })
@@ -121,6 +129,10 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
     if (!window.evident?.subscribeAgent) return
     return window.evident.subscribeAgent((event) => {
       if (!event || event.projectId !== projectRef.current || event.projectId !== p.id) return
+      if (event.type === 'external') {
+        refresh(sessionRef.current).catch(() => {})
+        return
+      }
       if (event.type === 'start') {
         setRequestId(event.requestId)
         setBusy(true)
@@ -166,7 +178,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
   const filtered = useMemo(() => sessions, [sessions])
   const modeLabel = MODES.find(([id]) => id === mode)?.[1] || 'Ask'
   const activeSkill = skills.find((item) => item.id === skill)
-  const slash = draft.match(/(?:^|\s)\/([^\s/\\]*)$/)
+  const slash = !standalone && draft.match(/(?:^|\s)\/([^\s/\\]*)$/)
   const slashQuery = slash ? slash[1].toLowerCase() : ''
   const slashMatches = slash
     ? skills.filter((item) =>
@@ -175,7 +187,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
         ),
       )
     : []
-  const mention = draft.match(/(?:^|\s)@([^\s@]*)$/)
+  const mention = !standalone && draft.match(/(?:^|\s)@([^\s@]*)$/)
   const mentionQuery = mention ? mention[1].toLowerCase() : ''
   const mentionItems = mention
     ? [
@@ -298,7 +310,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
     >
       {open && <div className="sidechat-resizer" title="拖拽调整宽度" onMouseDown={onDragStart} />}
       <header className="sidechat-head">
-        <b>{session?.title || 'SideChat'}</b>
+        <b title={session?.title}>{session?.title || '研究助手'}</b>
         <div className="sidechat-actions">
           <button
             className="sidechat-icon"
@@ -328,6 +340,10 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           </button>
         </div>
       </header>
+      <div className="chat-scope" aria-label="研究助手会话范围">
+        <button aria-pressed={!standalone} onClick={() => onScopeChange(false)} title={app.p.name}>{app.p.name}</button>
+        <button aria-pressed={standalone} onClick={() => onScopeChange(true)}>{general.name}</button>
+      </div>
       {historyOpen && (
         <div className="sidechat-history">
           <input
@@ -387,6 +403,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
                 provider: form.get('provider'),
                 baseUrl: form.get('baseUrl'),
                 model: form.get('model'),
+                effort: form.get('effort'),
                 temperature: Number(form.get('temperature')),
                 maxTokens: Number(form.get('maxTokens')),
                 timeoutMs: Number(form.get('timeoutMs')),
@@ -413,6 +430,15 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           </Field>
           <Field label="Model ID">
             <input name="model" defaultValue={settings.model} />
+          </Field>
+          <Field label="推理档位" hint="仅在模型支持 reasoning_effort 时指定。默认不传此参数。">
+            <select name="effort" defaultValue={settings.effort}>
+              <option value="default">服务默认</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="xhigh">Extra High</option>
+            </select>
           </Field>
           <Field label="API Key" hint={settings.hasKey ? '已保存加密密钥，留空则保持不变。' : '密钥只写入系统加密存储。'}>
             <input name="key" type="password" autoComplete="off" />
@@ -456,21 +482,22 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           setStick(el.scrollHeight - el.scrollTop - el.clientHeight < 48)
         }}
       >
-        <button className="sidechat-status" onClick={() => setChecksOpen((v) => !v)}>
+        {!standalone && <button className="sidechat-status" onClick={() => setChecksOpen((v) => !v)}>
           <span>
             本地检查 · {table.rows.length ? table.rows.length + ' 条方法汇总' : '暂无实验记录'}
             {task ? ' · ' + task.title : ''}
           </span>
           <ChevronDown size={14} className={checksOpen ? 'open' : ''} />
-        </button>
-        {checksOpen && (
+        </button>}
+        {checksOpen && !standalone && (
           <div className="sidechat-checks">
             <pre>{notes}</pre>
           </div>
         )}
-        {!messages.length && <p className="sidechat-empty">询问当前实验、解释结果，或先选择模型后发送。</p>}
+        {!messages.length && <p className="sidechat-empty">{standalone ? '此聊天不会附带项目资料，也不能调用项目工具。' : '询问当前实验、解释结果，或先选择模型后发送。'}</p>}
         {messages.filter((item) => item.role === 'user' || item.role === 'assistant').map((item) => (
           <article key={item.id} className={'sidechat-msg ' + item.role}>
+            <ChatIdentity meta={item.meta} user={item.role === 'user'} time={item.meta?.finished || item.created} />
             {item.role === 'user' ? (
               <div className="sidechat-user-bubble">
                 <p>{item.content}</p>
@@ -581,7 +608,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
             )}
           </article>
         ))}
-        {lastAssistant && !busy && (
+        {lastAssistant && !busy && !standalone && (
           <div className="sidechat-followups">
             {FOLLOWUPS.map((text) => (
               <button key={text} type="button" onClick={() => send(text)}>
@@ -638,7 +665,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           ref={inputRef}
           rows={2}
           value={draft}
-          placeholder={PLACEHOLDER}
+          placeholder={standalone ? '输入消息' : PLACEHOLDER}
           onChange={(e) => {
             setDraft(e.target.value)
             e.target.style.height = 'auto'
@@ -667,7 +694,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           }}
         />
         <div className="sidechat-composer-bar">
-          <div className="sidechat-plus">
+          {!standalone && <div className="sidechat-plus">
             <button className="sidechat-round" title="添加上下文" onClick={() => setPlusOpen((v) => !v)}>
               <Plus size={15} />
             </button>
@@ -709,7 +736,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
                 </button>
               </div>
             )}
-          </div>
+          </div>}
           <div className="sidechat-mode">
             <button className="sidechat-pill" title="对话模式" onClick={() => setModeOpen((v) => !v)}>
               <Infinity size={14} />

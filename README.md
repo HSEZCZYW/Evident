@@ -7,6 +7,7 @@ Evident 是面向 Windows x64 的本地科研工作台。你可以在同一项�
 ## 目录
 
 - [安装与首次运行](#安装与首次运行)
+- [命令行](#命令行)
 - [第一次走通科研流程](#第一次走通科研流程)
 - [工作台与项目](#工作台与项目)
 - [文献库](#文献库) · [研究计划与日志](#研究计划与日志) · [科研导师](#科研导师)
@@ -17,7 +18,13 @@ Evident 是面向 Windows x64 的本地科研工作台。你可以在同一项�
 
 ## 安装与首次运行
 
-有本分支对应的 Windows 安装包时，运行 `Evident-Setup.exe` 即可安装。使用解压版时，打开 `win-unpacked/Evident.exe`，并将它与同目录依赖文件一起保留。安装包和解压版已包含运行应用所需的 Electron。
+运行带有效数字签名的 `Evident-Setup.exe` 即可安装。使用解压版时，打开 `win-unpacked/Evident.exe`，并将它与同目录依赖文件一起保留。安装包和解压版已包含运行应用所需的 Electron。
+
+Windows 正式安装包由 `npm.cmd run release` 生成。打包要求配置受信任的 Authenticode 代码签名，例如通过 `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 配置证书，或使用 electron-builder 支持的 Artifact Signing。发布前验证安装包及 `win-unpacked/Evident.exe` 的签名和发布者。新签名版本仍可能触发 [SmartScreen 的信誉检查](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation)。
+
+本机开发需要未签名安装包时，可运行 `npm.cmd run release:local`，产物位于 `release/local/Evident-Local-Setup.exe`。
+
+如果构建目录处在代理的低完整性工作区，生成的 EXE 可能继承该标签并在启动时退出。请在普通用户目录中构建安装包，或将完整解压版部署到用户程序目录，再为部署后的 `Evident.exe` 创建快捷方式。
 
 ### 从源码启动
 
@@ -41,6 +48,59 @@ python --version
 python -m pip install numpy pandas matplotlib scikit-learn
 python -c "import numpy, pandas, matplotlib, sklearn; print('OK')"
 ```
+
+### 命令行
+
+CLI 可在桌面应用关闭时使用，与桌面共享 `research.sqlite`。在源码目录运行 `node bin/evident.cjs --help` 或 `npm.cmd run evident -- --help`。运行 `npm.cmd link` 后也可以直接输入 `evident`。
+
+默认使用当前用户的 Evident 数据目录。可用 `--db PATH` 或环境变量 `EVIDENT_DB` 指定数据库，省略项目名时使用当前项目。查询和预览以只读方式打开数据库，写入、运行和同步需要显式传入 `--apply`。用 `evident capabilities --json` 查全部命令，用 `evident <命令> --help` 查参数。
+
+```powershell
+evident project create --name Demo --db .\demo.sqlite --apply
+evident task add --path .\experiment --db .\demo.sqlite --apply --json
+evident results import --file .\runs.csv --db .\demo.sqlite --json
+evident results import --file .\runs.csv --db .\demo.sqlite --apply
+evident results summary --dataset Demo --metric ACC --db .\demo.sqlite
+evident results latex --dataset Demo --db .\demo.sqlite
+```
+
+| 工作流 | 常用命令 |
+| --- | --- |
+| 项目与任务 | `project backup`、`project restore --file FILE`、`task list`、`task show --task ID --inspect`、`task scan --path DIR` |
+| 实验 | `study add --file PLAN.json`、`study bind --id ID --script train.py`、`study run --id ID`、`jobs show --id ID`、`jobs cancel --id ID` |
+| 统计和证据 | `results compare`、`results ablation`、`results report`、`results runs --history`、`evidence review` |
+| 研究记录 | `plan add`、`journal add`、`mentor add`、`paper import`、`paper sync` |
+| 论文与图表 | `manuscript export`、`paper export`、`plot render --spec PLOT.plot.json --out figure.pdf`、`plot archive --task ID --spec PLOT.plot.json` |
+| 交互终端 | `terminal open`、`terminal exec`、`terminal settings` |
+| 模型会话与留痕 | `chat send`、`chat confirm`、`room send`、`room list`、`history list`、`history show` |
+
+将结果关联到任务时，为 `results import` 传 `--task ID`。实验方案 JSON 使用 `title`、`taskId`、`kind`、`datasetArgument`、`datasets` 和 `variants`，可用 `study show --id ID --json` 查看已保存的结构。`study run --apply` 在前台串行运行下一批，`--retry-failed` 将失败、中断和取消的项纳入重试。同一数据库的另一个终端可用 `jobs cancel --apply` 请求停止。
+
+`task sync --task ID --apply` 下载远程结果到镜像。使用桌面已信任的主机指纹，或传入已核对的 `--fingerprint SHA256:...`。SSH 可用 `--identity` 指向私钥，口令和密码分别通过 `EVIDENT_SSH_PASSPHRASE` 和 `EVIDENT_SSH_PASSWORD` 提供。同步后用 `task show --task ID --inspect` 查看镜像文件，用 `results import` 登记结果。
+
+`--json` 的成功输出为 `{ ok, readOnly, command, data }`，失败输出包含 `error.code`、`error.message` 及可选的 `error.details`。退出码 `0` 表示成功或预览，`1` 表示执行失败，`2` 表示参数错误，`130` 表示用户中断。CSV、LaTeX、BibTeX、项目备份和批量运行脚本的普通输出可直接重定向到文件。
+
+#### 终端、模型会话和历史
+
+```powershell
+evident terminal exec --cwd . --command 'Get-Location' --apply --json
+evident terminal open --cwd . --apply
+evident chat send --mode agent --text "先拟一份实验计划" --apply --json
+evident chat confirm --session SESSION --message MESSAGE --tool TOOL --apply --json
+evident room send --target dsh --file .\task.md --background --apply --json
+evident room show --id JOB --json
+evident chat send --no-project --text "整理这段笔记" --apply --json
+evident history list --json
+evident history show --source chat --no-project --id SESSION --json
+evident room grok --json
+```
+
+- **终端**。使用 `--task ID` 复用任务目录和 SSH 绑定，或用 `--remote 用户@主机:端口` 指定目标，并按镜像同步的方式提供指纹和认证。`terminal open --apply --json` 保持同一个 PTY。收到 `opened` 后，从 stdin 逐行发送 `{"op":"input","data":"命令\r"}`、`{"op":"resize","cols":100,"rows":24}` 或 `{"op":"close"}`。输出为逐行 JSON，屏幕数据在 `output` 事件中，末行是最终结果。终端屏幕数据可能含 ANSI 控制序列。
+- **研究助手**。`chat config` 使用与桌面共享的模型设置。`chat send --apply` 才会发送问题。Agent 模式返回待确认的操作编号，`chat confirm` 可先预览指定操作。设置 `EVIDENT_MODEL_API_KEY` 可为 CLI 请求临时提供密钥，或通过 `chat key-save --apply` 存入桌面使用的系统加密存储。用 `--events --json` 获取逐行生成事件。
+- **聊天室**。`room models` 查看模型 ID。`room send --background --apply` 返回任务 ID，可继续向同一个模型提交独立任务。用 `room show` 查询结果，`room stop --apply` 停止目标任务。用 `--reference JOB --part result` 引用上一条回复。目录读写冲突仍由聊天室检查，DSH 写入需显式指定 `--cwd` 和 `--write`。
+- **会话记录**。在项目树「工作台」下方打开「多模型聊天室」或「会话记录」。桌面与 CLI 共用本地记录，按项目和「非项目聊天」分组。每条回复单独保存来源、模型、推理档位、模式与时间。可从历史返回原会话或查看引用的原任务。研究助手可用 `chat config --effort high --apply` 指定支持该参数的模型档位，用 `default` 恢复服务默认。服务回传的型号或档位优先显示，未指定且未回传时保留默认或未知标记。桌面不再浏览外部 Codex 会话。
+- **非项目聊天**。在研究助手或聊天室切换到「非项目聊天」，或对相应 CLI 命令使用 `--no-project`。研究助手不会自动附带项目数据，也不调用项目工具。聊天室单独保存连接和任务，仍可明确选择工作目录。未指定范围时 CLI 沿用当前项目。
+- **Grok Build**。`room grok --json` 只检查本机独立 CLI 路径，不启动模型。可在「模型与连接」选择独立 CLI，或用 `room grok --file 路径 --apply` 保存路径。仅检测到编辑器启动脚本时不提供模型调用。实际发送可能消耗额度，桌面需单次勾选，命令行仍需显式 `--apply`。
 
 ## 第一次走通科研流程
 

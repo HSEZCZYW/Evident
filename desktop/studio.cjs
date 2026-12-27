@@ -1,7 +1,7 @@
 const { app, safeStorage, net, dialog } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
-const { spawn } = require('node:child_process')
+const { renderPlot } = require('./plot-worker.cjs')
 const keyFile = () => path.join(app.getPath('userData'), 'provider.bin')
 function agentSecrets() {
   return require('./agent/secrets.cjs')
@@ -73,26 +73,7 @@ async function render({ config, rows, format, raw }, win) {
   const worker = app.isPackaged
     ? path.join(process.resourcesPath, 'plot.py')
     : path.join(__dirname, 'plot.py')
-  const bytes = await new Promise((resolve, reject) => {
-    const child = spawn('python', [worker], {
-      windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: '1' },
-    })
-    const parts = []
-    let message = ''
-    const timeout = setTimeout(() => child.kill(), 180000)
-    child.once('error', reject)
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', (s) => (message = (message + s).slice(-600)))
-    child.stdout.on('data', (b) => parts.push(b))
-    child.stdin.on('error', () => {})
-    child.once('close', (code) => {
-      clearTimeout(timeout)
-      if (code !== 0) reject(Error(message || '绘图中断或超时'))
-      else resolve(Buffer.concat(parts))
-    })
-    child.stdin.end(JSON.stringify({ config, rows, format: preview ? 'png' : format }))
-  })
+  const bytes = await renderPlot({ config, rows, format: preview ? 'png' : format }, worker)
   if (preview) return 'data:image/png;base64,' + bytes.toString('base64')
   if (raw) return bytes.toString('base64')
   const { filePath } = await dialog.showSaveDialog(win, { defaultPath: 'figure.' + format })

@@ -120,9 +120,9 @@ function loadPrompt(id, mode) {
   return prompt.slice(0, 20000)
 }
 
-function composeMessages({ mode, context, history, skill, text }) {
+function composeMessages({ mode, context, history, skill, text, standalone }) {
   const current = ['ask', 'plan', 'agent'].includes(mode) ? mode : 'ask'
-  const skillId = resolveSkill({ skill, text })
+  const skillId = standalone ? '' : resolveSkill({ skill, text })
   const messages = []
   if (skillId) messages.push({ role: 'system', content: loadPrompt(skillId, current) })
   const summary = String(context || '').trim()

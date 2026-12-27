@@ -34,6 +34,7 @@ import {
   Copy,
   GraduationCap,
   ClipboardList,
+  MessagesSquare,
 } from 'lucide-react'
 import { Context, useApp, Button, Field, Modal, Submit, Empty, invoke, date } from './ui'
 import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workbench'
@@ -41,6 +42,9 @@ import { version } from '../package.json'
 import { ClaimEditor } from './Claims'
 import { Results, Import, Trace, RunInfo, Assistant } from './Results'
 import { SideChat } from './agent/SideChat'
+import { ModelRoom } from './ModelRoom'
+import { ConversationHistory } from './ConversationHistory'
+import general from '../desktop/chat-scope.json'
 import { Experiments, Launch, JobDetails } from './Experiments'
 import { PlanEdit, Library, PaperEdit, Manuscript } from './Research'
 import { PlanHub, Tasks, NewTask, Discover } from './Notes'
@@ -64,6 +68,8 @@ const nav = [
   ['library', '文献库', LibraryBig, Library],
   ['plans', '研究计划', ListChecks, PlanHub],
   ['mentor', '科研导师', GraduationCap, Mentor],
+  ['model-room', '多模型聊天室', MessagesSquare, ModelRoom],
+  ['conversation-history', '会话记录', History, ConversationHistory],
   ['tasks', '实验任务', FolderKanban, Tasks],
   ['study', '实验方案', ClipboardList, Study],
   ['files', '文件与终端', TerminalSquare, Files],
@@ -568,6 +574,10 @@ function App() {
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [sidechatWidth, setSidechatWidth] = useState(400)
   const [sidechatFocus, setSidechatFocus] = useState(0)
+  const [historyChat, setHistoryChat] = useState(null)
+  const [historyRoom, setHistoryRoom] = useState(null)
+  const [chatGeneral, setChatGeneral] = useState(false)
+  const [roomGeneral, setRoomGeneral] = useState(false)
   const timer = useRef()
   const selected = useRef()
   const close = () => {
@@ -706,6 +716,25 @@ function App() {
         },
         taskId,
         watchSeq,
+        historyRoom,
+        roomGeneral,
+        setRoomGeneral: (value) => { setRoomGeneral(value); setHistoryRoom(null) },
+        clearHistoryRoom: () => setHistoryRoom(null),
+        openHistoryChat: async (project, session) => {
+          if (!session) session = (await invoke('agent', { id: project, op: 'createSession' })).id
+          await invoke('agent', { id: project, op: 'savePanel', sessionId: session, open: true })
+          if (project !== general.id && p.id !== project) await call('state', { id: project })
+          setChatGeneral(project === general.id)
+          setHistoryChat({ project, session })
+          setAssistantOpen(true)
+          setSidechatFocus((value) => value + 1)
+        },
+        openHistoryRoom: async (project, job) => {
+          if (project !== general.id && p.id !== project) await call('state', { id: project })
+          setRoomGeneral(project === general.id)
+          setHistoryRoom({ project, job })
+          go('model-room')
+        },
         taskTab: taskTabs[taskId] || 'task',
         setTaskTab: (tab) => setTaskTabs((prev) => ({ ...prev, [taskId]: tab || 'task' })),
         focusTask: (id) => setTaskId(id || ''),
@@ -801,9 +830,13 @@ function App() {
             {page !== 'files' && <WorkbenchStatus title={title} />}
           </main>
           <SideChat
+            key={chatGeneral ? general.id : p.id}
+            standalone={chatGeneral}
+            onScopeChange={(value) => { setHistoryChat(null); setChatGeneral(value) }}
             open={assistantOpen}
             width={sidechatWidth}
             focusToken={sidechatFocus}
+            requestedSession={historyChat}
             onWidth={setSidechatWidth}
             onNavigate={(target) => {
               if (target?.taskId) setTaskId(target.taskId)

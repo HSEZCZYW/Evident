@@ -205,14 +205,14 @@ function normalizeIndexEntry(entry) {
   return { relative, stored, hash }
 }
 
-async function resolveMirror(store, projectId, task) {
+async function resolveMirror(store, projectId, task, mirrorRoot) {
   if (task && task.mirror) {
     if (typeof task.mirror !== 'string' || /[\0\r\n]/.test(task.mirror))
       throw Error('镜像目录无效')
     if (!path.isAbsolute(task.mirror)) throw Error('镜像目录必须是绝对路径')
     return ensureSafeDir(task.mirror, '镜像目录')
   }
-  const configured = store && typeof store.pref === 'function' ? store.pref('mirrorRoot') : ''
+  const configured = (store && typeof store.pref === 'function' ? store.pref('mirrorRoot') : '') || mirrorRoot
   let base
   if (configured) {
     if (typeof configured !== 'string' || /[\0\r\n]/.test(configured))
@@ -618,10 +618,10 @@ async function offlineSummary(task, projectId) {
   return finishSummary(summary, true)
 }
 
-async function syncMirror(store, projectId, task) {
+async function syncMirror(store, projectId, task, { mirrorRoot } = {}) {
   if (!task || typeof task !== 'object') throw Error('任务无效')
   if (!task.remote) throw Error('该任务未绑定远程目录')
-  const mirror = await resolveMirror(store, projectId, task)
+  const mirror = await resolveMirror(store, projectId, task, mirrorRoot)
   const dirCache = new Set()
   await ensureMirrorDirs(mirror, dirCache)
   const root = remoteRoot(task.path)

@@ -436,13 +436,14 @@ async function spawnTerminal(data, ctx) {
       if (out) notify(ctx, { id, kind: 'runner', type: 'pty', tabId, data: out })
     })
     channel.on('error', () => {})
+    channel.on('exit', (code) => { rec.exitCode = code })
     channel.on('close', () => {
       if (rec.closed) return
       const tail = rec.decoder.end()
       if (tail) notify(ctx, { id, kind: 'runner', type: 'pty', tabId, data: tail })
       const current = ctx.sessions && ctx.sessions.get ? ctx.sessions.get(id) : null
       const reason = current === session && session.sftp ? 'exit' : 'disconnected'
-      finishTerminal(st, ctx, rec, { reason, code: null })
+      finishTerminal(st, ctx, rec, { reason, code: rec.exitCode })
     })
     return {
       tabId,
@@ -468,7 +469,7 @@ async function spawnTerminal(data, ctx) {
     exe = process.env.SHELL || '/bin/bash'
     args = ['-l']
   }
-  const proc = spawnLocalPty(exe, args, { cols, rows, cwd })
+  const proc = spawnLocalPty(exe, args, { cols, rows, cwd, env: ctx.terminalEnv })
   const rec = {
     id,
     tabId,
@@ -488,6 +489,10 @@ async function spawnTerminal(data, ctx) {
   proc.onExit((ev) => {
     if (rec.closed) return
     finishTerminal(st, ctx, rec, { reason: 'exit', code: ev.exitCode ?? null })
+    if (IS_WIN) {
+      // Release the ConPTY worker and input pipe after the shell exits.
+      try { proc.kill() } catch {}
+    }
   })
   return { tabId, shell, title: shell === 'cmd' ? 'cmd' : 'PowerShell', cwd }
 }
@@ -1635,4 +1640,4 @@ async function runner(data, ctx) {
   }
 }
 
-module.exports = { runner, disposeRunners }
+module.exports = { runner, disposeRunners, powershellExe, cmdExe, posixQuote, killTree }

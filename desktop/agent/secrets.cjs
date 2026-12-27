@@ -2,6 +2,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { spawn } = require('node:child_process')
 
 function redact(text) {
   return String(text || '')
@@ -26,6 +27,31 @@ function safeStorage() {
   }
 }
 
+function desktopKey(op, userData, provider, key) {
+  let electron
+  try {
+    electron = require('electron')
+  } catch {}
+  if (typeof electron !== 'string') throw Error('系统加密服务不可用')
+  return new Promise((resolve, reject) => {
+    const env = { ...process.env }
+    delete env.ELECTRON_RUN_AS_NODE
+    const child = spawn(electron, [path.join(__dirname, 'key-worker.cjs')], {
+      env, windowsHide: true, timeout: 12000, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    })
+    let response
+    child.once('message', (message) => { response = message })
+    child.once('error', () => reject(Error('无法启动系统加密服务')))
+    child.once('close', (code) => {
+      if (code === 0 && response?.ok) resolve(response.value)
+      else reject(Error('系统加密服务无法完成密钥操作'))
+    })
+    child.send({ op, userData, provider, key }, (error) => {
+      if (error) reject(Error('无法连接系统加密服务'))
+    })
+  })
+}
+
 async function encryptionReady() {
   const api = safeStorage()
   if (!api) return false
@@ -37,6 +63,7 @@ async function encryptionReady() {
 async function saveKey(userData, provider, key) {
   const value = String(key || '').trim()
   if (!value) throw Error('请填写 API Key')
+  if (!process.versions.electron) return desktopKey('save', userData, provider, value)
   if (!(await encryptionReady())) throw Error('系统加密服务不可用')
   const api = safeStorage()
   const file = keyFile(userData, provider)
@@ -52,6 +79,7 @@ async function saveKey(userData, provider, key) {
 async function readKey(userData, provider) {
   const file = keyFile(userData, provider)
   if (!fs.existsSync(file)) return ''
+  if (!process.versions.electron) return desktopKey('read', userData, provider)
   if (!(await encryptionReady())) throw Error('系统加密服务不可用')
   const api = safeStorage()
   const raw = fs.readFileSync(file)
@@ -73,4 +101,4 @@ async function clearKey(userData, provider) {
   return { cleared: true }
 }
 
-module.exports = { redact, saveKey, readKey, hasKey, clearKey, keyFile }
+module.exports = { redact, saveKey, readKey, hasKey, clearKey, keyFile, desktopKey }

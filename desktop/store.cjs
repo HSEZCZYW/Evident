@@ -152,16 +152,46 @@ function validateProject(p) {
   require('./study.mjs').validateStudies(p.studies)
 }
 
+function jobOwnerIsLive(job) {
+  if (!Number.isSafeInteger(job.cliPid) || job.cliPid < 1) return false
+  try {
+    process.kill(job.cliPid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
 class Store {
-  constructor(path) {
+  constructor(path, { initialize = true, recoverJobs = true } = {}) {
     this.db = new DatabaseSync(path)
-    this.db.exec(
-      'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT, data TEXT); CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT)',
-    )
-    if (!this.list().length) this.create('我的研究')
-    for (const j of this.jobs())
-      if (['running', 'pending'].includes(j.status))
-        this.job({ ...j, status: 'interrupted', error: '应用退出，任务已中断，可手动重试' })
+    this.db.exec('PRAGMA busy_timeout=5000')
+    try {
+      if (initialize) {
+        this.db.exec(
+          'PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, project TEXT, data TEXT); CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT)',
+        )
+        if (recoverJobs) this.transaction(() => {
+          if (!this.list().length) this.create('我的研究')
+        })
+      }
+      if (recoverJobs) this.recoverJobs()
+    } catch (error) {
+      this.close()
+      throw error
+    }
+  }
+  close() {
+    this.db.close()
+  }
+  recoverJobs(cliOnly = false) {
+    this.transaction(() => {
+      for (const j of this.jobs())
+        if (['running', 'pending'].includes(j.status) && (!cliOnly || j.cliPid) && !jobOwnerIsLive(j)) {
+          this.job({ ...j, status: 'interrupted', error: '应用退出，任务已中断，可手动重试' })
+          this.clearJobCancel(j.id)
+        }
+    })
   }
   pref(k, v) {
     if (v !== undefined) this.db.prepare('INSERT OR REPLACE INTO prefs VALUES (?,?)').run(k, v)
@@ -188,7 +218,10 @@ class Store {
     this.db.prepare('INSERT OR REPLACE INTO projects VALUES (?,?)').run(p.id, JSON.stringify(p))
     return p
   }
-  change(id, { field, value }) {
+  change(id, action) {
+    return this.transaction(() => this.applyChange(id, action))
+  }
+  applyChange(id, { field, value }) {
     const p = this.get(id)
     switch (field) {
       case 'document':
@@ -254,6 +287,9 @@ class Store {
     return this.save(p)
   }
   updateTaskRuntime(id, taskId, patch, guard) {
+    return this.transaction(() => this.applyTaskRuntime(id, taskId, patch, guard))
+  }
+  applyTaskRuntime(id, taskId, patch, guard) {
     if (!patch || typeof patch !== 'object') return null
     const p = this.get(id)
     const task = (p.tasks || []).find((item) => item && item.id === taskId)
@@ -305,7 +341,17 @@ class Store {
       .prepare('INSERT INTO jobs VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data')
       .run(j.id, j.project, JSON.stringify(j))
   }
+  requestJobCancel(id) {
+    this.pref('jobCancel:' + id, '1')
+  }
+  jobCancelRequested(id) {
+    return this.pref('jobCancel:' + id) === '1'
+  }
+  clearJobCancel(id) {
+    this.db.prepare('DELETE FROM prefs WHERE key=?').run('jobCancel:' + id)
+  }
   transaction(fn) {
+    if (this.db.isTransaction) return fn()
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const value = fn()
@@ -317,4 +363,4 @@ class Store {
     }
   }
 }
-module.exports = { Store, record, stamp, synthetic, sha }
+module.exports = { Store, record, stamp, synthetic, sha, validateProject }

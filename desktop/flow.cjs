@@ -45,13 +45,13 @@ async function ensureDir(dir) {
   await fsp.mkdir(dir, { recursive: true })
 }
 
-async function writeFresh(file, data) {
+async function writeFresh(file, data, { exact = false } = {}) {
   await ensureDir(path.dirname(file))
   try {
     await fsp.writeFile(file, data, { flag: 'wx' })
     return file
   } catch (e) {
-    if (e.code !== 'EEXIST') throw e
+    if (e.code !== 'EEXIST' || exact) throw e
     const parsed = path.parse(file)
     for (let i = 0; i < 100; i++) {
       const suffix = i ? stamp() + '-' + i : stamp()

@@ -37,6 +37,10 @@
   padding: 8px 12px 6px;
 }
 .sidechat-head b {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 600;
   color: #c8ccd4;
 }
@@ -131,6 +135,8 @@
 }
 .sidechat-msg.user {
   display: flex;
+  flex-direction: column;
+  gap: 6px;
   justify-content: stretch;
 }
 .sidechat-user-bubble {
@@ -143,6 +149,7 @@
   background: #2b2d31;
 }
 .sidechat-user-bubble p {
+  overflow-wrap: anywhere;
   margin: 0;
   flex: 1;
   white-space: pre-wrap;

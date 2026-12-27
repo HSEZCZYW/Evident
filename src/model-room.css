@@ -1,0 +1,192 @@
+.inner:has(> .model-room) {
+  height: 100%;
+}
+
+.model-room {
+  display: grid;
+  grid-template-rows: auto minmax(160px, 1fr) auto;
+  gap: 12px;
+  width: min(100%, 1050px);
+  min-height: 100%;
+  height: 100%;
+  margin-inline: auto;
+}
+
+.model-room .pagehead {
+  margin-bottom: 0;
+}
+
+.model-room-log {
+  overflow: auto;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--well);
+  padding: clamp(10px, 2vw, 24px);
+}
+
+.model-room-log:has(> .empty) {
+  display: grid;
+  place-items: center;
+}
+
+.model-room-turn {
+  display: grid;
+  gap: 10px;
+  max-width: 800px;
+  margin-inline: auto;
+}
+
+.model-room-turn + .model-room-turn {
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--edge);
+}
+
+.model-room-user,
+.model-room-reply {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.model-room-user {
+  background: var(--soft);
+  margin-left: clamp(0px, 5vw, 72px);
+}
+
+.model-room-user p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+}
+
+.model-room-user details {
+  color: var(--dim);
+  margin-top: 8px;
+}
+
+.model-room-reply {
+  background: var(--base);
+  margin-right: clamp(0px, 5vw, 72px);
+}
+
+.model-room-byline,
+.model-room-running,
+.model-room-reference,
+.model-room-send {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-room-byline time,
+.model-room-byline > span,
+.model-room-reply > small,
+.model-room-note,
+.model-room-send > small {
+  color: var(--dim);
+}
+
+.model-room-byline > :last-child:not(strong),
+.model-room-reference > button,
+.model-room-send > button {
+  margin-left: auto;
+}
+
+.model-room-running {
+  color: var(--accent);
+}
+
+.model-room-error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+.model-room-compose {
+  display: grid;
+  gap: 9px;
+}
+
+.model-room-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+
+.model-room-controls .field,
+.model-room-api .field {
+  margin: 0;
+}
+
+.model-room-directory {
+  display: flex;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.model-room-directory > button:first-child {
+  display: inline-block;
+  max-width: 350px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-room-directory svg {
+  vertical-align: middle;
+  margin-right: 5px;
+}
+
+.model-room-write {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.model-room-compose textarea {
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--input);
+  resize: vertical;
+  min-height: 65px;
+}
+
+.model-room-reference {
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+}
+
+.model-room-connections {
+  display: grid;
+  grid-template-columns: minmax(100px, max-content) 1fr;
+  align-items: center;
+  gap: 10px 15px;
+}
+
+.model-room-connections dd {
+  margin: 0;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.model-room-api {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
+}
+
+@container workspace (max-width: 600px) {
+  .model-room-user,
+  .model-room-reply {
+    margin-inline: 0;
+  }
+  .model-room-send > small {
+    flex-basis: 100%;
+  }
+}
