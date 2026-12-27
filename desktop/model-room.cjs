@@ -11,6 +11,61 @@ const localModels = new Map([
   ['codex-design', 'GPT-6.3 Astra · 设计'],
   ['grok', 'Grok Build'],
 ])
+const RESULT_LIMIT = 16000
+const REFERENCE_LIMIT = 4000
+const TASK_LIMIT = 2000
+const RESULT_TRUNCATION = '\n…【回复已截断，证据不完整；仅保留首尾】…\n'
+
+// Keep both ends of long text so quotes and replies do not silently lose the conclusion or tail evidence.
+function clipMiddle(value, limit, marker = '\n…【内容已截断，仅保留首尾】…\n', forceMarker = false) {
+  const text = String(value ?? '')
+  if (text.length <= limit && !forceMarker) return { text, truncated: false }
+  const note = String(marker)
+  if (limit <= 0) return { text: '', truncated: true }
+  if (note.length + 2 > limit) return { text: note.slice(0, limit), truncated: true }
+  const available = limit - note.length
+  const head = Math.ceil(available / 2)
+  const tail = available - head
+  const suffix = tail > 0 ? text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '') : ''
+  return { text: text.slice(0, head).replace(/[\uD800-\uDBFF]$/, '') + note + suffix, truncated: true }
+}
+
+function quoteText(text, limit, detail, appendMarker = false) {
+  const body = String(text ?? '')
+  const marker = `\n…【${detail}】…\n`
+  if (body.length <= limit) {
+    if (!appendMarker) return { text: body, truncated: false }
+    const suffix = (body ? '\n' : '') + marker.trim()
+    if (body.length + suffix.length <= limit) return { text: body + suffix, truncated: true }
+  }
+  return clipMiddle(body, limit, marker, appendMarker)
+}
+
+function acceptanceFor(job) {
+  const accepted = job.acceptance?.accepted === true
+  const reasons = []
+  if (job.referenceInfo?.sourceIncomplete) reasons.push('引用来源不完整，需核对')
+  if (job.status === 'failed' || job.status === 'interrupted') reasons.push('任务未正常结束，需核对')
+  if (job.medium?.truncated || job.high?.truncated) reasons.push('复核回复被截断，需核对')
+  if (job.result?.toolErrors > 0) reasons.push(`DSH 报告 ${job.result.toolErrors} 次工具失败，需核对`)
+  if (job.result?.truncated) reasons.push('回复已截断，证据不完整，需核对')
+  for (const [effort, label] of [['medium', 'Medium'], ['high', 'High']]) {
+    const verdict = job[effort]?.verdict
+    if (verdict === 'inconclusive') reasons.push(`${label} 复核证据不足，需核对`)
+    else if (verdict === 'issues') reasons.push(`${label} 复核发现问题，需核对`)
+    else if (verdict === 'escalate' && (effort === 'high' || !job.high))
+      reasons.push(`${label} 复核要求进一步检查，需核对`)
+  }
+  return {
+    status: accepted ? 'accepted' : reasons.length ? 'needs_review' : 'unaccepted',
+    accepted,
+    reasons,
+  }
+}
+
+function withAcceptance(job) {
+  return { ...job, acceptance: acceptanceFor(job) }
+}
 
 function apiEndpoint(input) {
   let url
@@ -44,11 +99,12 @@ function safeResult(result, profile) {
   const text = secrets.redact(result.text).trim()
   if (!text) throw Error('模型没有返回文本')
   const { reportedModel, reportedEffort, ...fields } = result
+  const clipped = clipMiddle(text, RESULT_LIMIT, RESULT_TRUNCATION)
   return {
     ...fields,
     meta: { ...profile, reportedModel, reportedEffort, finished: new Date().toISOString() },
-    text: text.slice(0, 16000),
-    truncated: Boolean(result.truncated || text.length > 16000),
+    text: clipped.text,
+    truncated: Boolean(result.truncated || clipped.truncated),
   }
 }
 
@@ -60,8 +116,10 @@ function readRoom(db, project) {
   }
   return activity.snapshot(db, () => {
     const live = new Set(activity.list(db, 'room').map(({ id }) => id))
-    const jobs = read('model_room_jobs').map((job) => job.status === 'running' && !live.has(job.id)
-      ? { ...job, status: 'interrupted', error: '应用已退出，运行中断' } : job)
+    const jobs = read('model_room_jobs').map((job) => withAcceptance(
+      job.status === 'running' && !live.has(job.id)
+        ? { ...job, status: 'interrupted', error: '应用已退出，运行中断' } : job,
+    ))
     return { jobs, connections: read('model_room_connections') }
   })
 }
@@ -92,6 +150,7 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
 
   function update(job, fields) {
     Object.assign(job, fields, { updated: new Date().toISOString() })
+    job.acceptance = acceptanceFor(job)
     saveJob.run(job.status, JSON.stringify(job), job.id)
     notify(job.project)
   }
@@ -123,7 +182,7 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
   function state(project) {
     const running = runningJobs().filter((job) => job.project === project)
     return {
-      jobs: listJobs.all(project).map((row) => JSON.parse(row.data)),
+      jobs: listJobs.all(project).map((row) => withAcceptance(JSON.parse(row.data))),
       connections: listConnections.all(project).map((row) => JSON.parse(row.data)),
       availability: providers.status(readGrok.get()?.value),
       directory: directories.get(project) || '',
@@ -195,6 +254,7 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
 
     let reference = ''
     let referenceMeta
+    let referenceInfo
     if (input.referenceId) {
       const row = readJob.get(input.referenceId, project)
       if (!row) throw Error('找不到引用的任务')
@@ -202,10 +262,34 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
       const part = input.referencePart
       if (!['result', 'medium', 'high'].includes(part) || !referenced[part]?.text)
         throw Error('找不到引用的回复')
-      reference = referenced[part].text.slice(0, 4000)
+      const quoted = quoteText(
+        referenced[part].text,
+        REFERENCE_LIMIT,
+        `引用已截断，来源不完整；原始任务 ${referenced.id} · ${part}`,
+        Boolean(referenced[part].truncated),
+      )
+      reference = quoted.text
       referenceMeta = referenced[part].meta || { label: part === 'result' ? referenced.label : 'Codex · ' + part }
+      const includeTask = input.includeReferenceTask === true
+      let taskTruncated = false
       if (input.includeReferenceTask === true) {
-        reference = '原任务\n' + referenced.text.slice(0, 2000) + '\n\n已回传的回复\n' + reference
+        const task = quoteText(
+          referenced.text,
+          TASK_LIMIT,
+          `原任务已截断，来源不完整；原始任务 ${referenced.id} · 原任务`,
+        )
+        taskTruncated = task.truncated
+        reference = '原任务\n' + task.text + '\n\n已回传的回复\n' + reference
+      }
+      const sourceTruncated = Boolean(referenced[part].truncated)
+      referenceInfo = {
+        jobId: referenced.id,
+        part,
+        truncated: quoted.truncated || taskTruncated,
+        sourceTruncated,
+        taskTruncated,
+        includeTask,
+        sourceIncomplete: quoted.truncated || taskTruncated || sourceTruncated,
       }
     }
     const job = {
@@ -217,6 +301,7 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
       text,
       reference,
       referenceMeta,
+      referenceInfo,
       ...(input.referenceId ? { referenceId: input.referenceId, referencePart: input.referencePart,
         includeReferenceTask: input.includeReferenceTask === true } : {}),
       directory,
@@ -228,6 +313,7 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
       created: new Date().toISOString(),
       status: 'running',
       stage: 'dispatch',
+      acceptance: { status: 'unaccepted', accepted: false, reasons: [] },
     }
     activity.claim(db, { id: job.id, kind: 'room', project, resource: job.id })
     addJob.run(job.id, project, job.status, JSON.stringify(job))
@@ -252,9 +338,31 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
     const directory = job.directory ? fs.realpathSync(job.directory) : ''
     requireSlot({ ...job, directory }, false)
     activity.claim(db, { id: job.id, kind: 'room', project, resource: job.id })
-    update(job, { directory, status: 'running', stage: effort, error: '', activeWrite: false })
+    update(job, {
+      directory,
+      status: 'running',
+      stage: effort,
+      error: '',
+      activeWrite: false,
+      acceptance: { accepted: false },
+    })
     track(job, (signal) => review(job, effort, signal))
     return { ...state(project), jobId: job.id }
+  }
+
+  function decideAcceptance(project, { jobId, accepted, confirm }) {
+    const row = readJob.get(jobId, project)
+    const job = row && JSON.parse(row.data)
+    if (!job) throw Error('找不到此任务')
+    if (typeof accepted !== 'boolean') throw Error('验收状态无效')
+    if (job.status === 'running') throw Error('任务运行中，暂不能验收')
+    if (accepted) {
+      if (!job.result) throw Error('此任务尚无可验收的回复')
+      const { reasons } = acceptanceFor({ ...job, acceptance: { accepted: false } })
+      if (reasons.length && confirm !== true) throw Error('存在需核对项，请核对后再确认验收')
+      update(job, { acceptance: { accepted: true } })
+    } else update(job, { acceptance: { accepted: false } })
+    return state(project)
   }
 
   function interrupt(project, jobId) {
@@ -276,7 +384,7 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
       await active.get(id)?.promise
       const row = readJob.get(id, project)
       if (!row) throw Error('找不到此任务')
-      return JSON.parse(row.data)
+      return withAcceptance(JSON.parse(row.data))
     },
     dispose() {
       for (const { job } of active.values()) interrupt(job.project, job.id)
@@ -290,6 +398,8 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
           return activity.atomic(db, () => { recover(); return send(project, input) })
         case 'review':
           return activity.atomic(db, () => { recover(); return requestReview(project, input) })
+        case 'accept':
+          return activity.atomic(db, () => decideAcceptance(project, input))
         case 'stop':
           return { stopped: interrupt(project, input.jobId) || activity.cancel(db, 'room', project, input.jobId) }
         case 'directory': {
@@ -333,4 +443,4 @@ function createRoom({ db, userData, providers, notify = () => {}, pickDirectory,
   }
 }
 
-module.exports = { createRoom, readRoom, apiEndpoint, localModels }
+module.exports = { createRoom, readRoom, apiEndpoint, localModels, clipMiddle }

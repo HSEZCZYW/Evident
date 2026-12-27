@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 const { setImmediate } = require('node:timers/promises')
-const { createRoom, apiEndpoint } = require('../desktop/model-room.cjs')
+const { createRoom, readRoom, apiEndpoint, clipMiddle } = require('../desktop/model-room.cjs')
 const { dshResult, codexResult, parseReview, createProviders, grokStatus } = require('../desktop/room-providers.cjs')
 
 test('Grok discovery is offline and a simulated CLI only receives the requested read-only task', async (t) => {
@@ -280,4 +280,266 @@ test('runner completion and structured review are required, and custom endpoints
   assert.equal(apiEndpoint('http://127.0.0.1:8000/v1'), 'http://127.0.0.1:8000/v1')
   assert.throws(() => apiEndpoint('http://host.test'))
   assert.throws(() => apiEndpoint('https://name:pass@host.test'))
+})
+
+test('process completion stays separate from manual task acceptance and flags require review', async (t) => {
+  const { room, open, options } = fixture(t, {
+    async dispatch(job) {
+      if (job.text === 'Tools') return { text: 'DSH result', toolErrors: 2 }
+      if (job.text === 'Long') return { text: 'L'.repeat(17000) }
+      return { text: 'DSH result' }
+    },
+    async review(job) {
+      if (job.text === 'Inconclusive') return { verdict: 'inconclusive', text: 'Need more evidence' }
+      return { verdict: 'pass', text: 'Verified' }
+    },
+  })
+  const first = await open({ op: 'send', target: 'dsh', text: 'Clean', reviewMode: 'auto' })
+  assert.equal(first.jobs[0].acceptance.status, 'unaccepted')
+  assert.equal(first.jobs[0].acceptance.accepted, false)
+  let state = await settled(room)
+  const clean = state.jobs[0]
+  assert.equal(clean.status, 'completed')
+  assert.equal(clean.medium.verdict, 'pass')
+  assert.equal(clean.acceptance.status, 'unaccepted')
+  assert.equal(clean.acceptance.accepted, false)
+  const accepted = await open({ op: 'accept', jobId: clean.id, accepted: true })
+  assert.equal(accepted.jobs[0].status, 'completed')
+  assert.equal(accepted.jobs[0].acceptance.status, 'accepted')
+  assert.equal(accepted.jobs[0].acceptance.accepted, true)
+
+  await open({ op: 'send', target: 'dsh', text: 'Tools', reviewMode: 'off' })
+  await open({ op: 'send', target: 'dsh', text: 'Inconclusive', reviewMode: 'medium' })
+  await open({ op: 'send', target: 'dsh', text: 'Long', reviewMode: 'off' })
+  state = await settled(room)
+  const tools = state.jobs[1]
+  assert.equal(tools.status, 'completed')
+  assert.equal(tools.acceptance.status, 'needs_review')
+  assert.match(tools.acceptance.reasons.join(' '), /工具失败/)
+  await assert.rejects(open({ op: 'accept', jobId: tools.id, accepted: true }), /核对/)
+  const confirmed = await open({ op: 'accept', jobId: tools.id, accepted: true, confirm: true })
+  assert.equal(confirmed.jobs[1].status, 'completed')
+  assert.equal(confirmed.jobs[1].acceptance.status, 'accepted')
+
+  const inconclusive = state.jobs[2]
+  assert.equal(inconclusive.medium.verdict, 'inconclusive')
+  assert.equal(inconclusive.acceptance.status, 'needs_review')
+  assert.match(inconclusive.acceptance.reasons.join(' '), /证据不足/)
+  const long = state.jobs[3]
+  assert.equal(long.result.truncated, true)
+  assert.equal(long.acceptance.status, 'needs_review')
+  assert.match(long.acceptance.reasons.join(' '), /截断/)
+
+  const old = {
+    id: 'old-job',
+    project: 'A',
+    target: 'dsh',
+    label: 'DSH',
+    text: 'Old task',
+    status: 'completed',
+    result: { text: 'Old result', truncated: false, toolErrors: 0 },
+  }
+  options.db
+    .prepare('INSERT INTO model_room_jobs VALUES (?,?,?,?)')
+    .run(old.id, 'A', 'completed', JSON.stringify(old))
+  const reloaded = await open({ op: 'state' })
+  const oldState = reloaded.jobs.find((job) => job.id === old.id)
+  assert.equal(oldState.status, 'completed')
+  assert.equal(oldState.acceptance.status, 'unaccepted')
+  assert.equal(oldState.acceptance.accepted, false)
+  const snapshot = readRoom(options.db, 'A').jobs.find((job) => job.id === old.id)
+  assert.equal(snapshot.status, 'completed')
+  assert.equal(snapshot.acceptance.status, 'unaccepted')
+})
+
+test('an interrupted review can be rerun and re-review clears prior acceptance', async (t) => {
+  let attempts = 0
+  const started = Promise.withResolvers()
+  const pending = Promise.withResolvers()
+  const { room, open } = fixture(t, {
+    async review(_job, effort) {
+      assert.equal(effort, 'medium')
+      attempts++
+      if (attempts === 1) {
+        started.resolve()
+        return pending.promise
+      }
+      return { verdict: 'pass', text: 'Second pass' }
+    },
+  })
+  const sent = await open({ op: 'send', target: 'dsh', text: 'Retry review', reviewMode: 'auto' })
+  await started.promise
+  await open({ op: 'stop', jobId: sent.jobId })
+  pending.resolve({ verdict: 'pass', text: 'Too late' })
+  let state = await settled(room)
+  assert.equal(state.jobs[0].status, 'interrupted')
+  assert.equal(state.jobs[0].medium, undefined)
+  assert.equal(state.jobs[0].acceptance.status, 'needs_review')
+
+  const accepted = await open({ op: 'accept', jobId: sent.jobId, accepted: true, confirm: true })
+  assert.equal(accepted.jobs[0].acceptance.status, 'accepted')
+  const restarted = await open({ op: 'review', jobId: sent.jobId, effort: 'medium' })
+  assert.equal(restarted.jobs[0].status, 'running')
+  assert.equal(restarted.jobs[0].acceptance.status, 'unaccepted')
+  assert.equal(restarted.jobs[0].acceptance.accepted, false)
+  state = await settled(room)
+  assert.equal(state.jobs[0].status, 'completed')
+  assert.equal(state.jobs[0].medium.verdict, 'pass')
+  assert.equal(state.jobs[0].acceptance.status, 'unaccepted')
+  assert.equal(state.jobs[0].acceptance.accepted, false)
+})
+
+test('long replies and quotes keep both ends, disclose incomplete sources, and never add the task implicitly', async (t) => {
+  const sourceText = 'REF-HEAD|' + 'm'.repeat(7000) + '|REF-TAIL'
+  const taskText = 'TASK-HEAD|' + 't'.repeat(2600) + '|TASK-TAIL'
+  const { room, open } = fixture(t, {
+    async dispatch(job) {
+      if (job.text === taskText) return { text: sourceText }
+      if (job.text === 'long-result') {
+        return { text: 'REPLY-HEAD|' + 'r'.repeat(17000) + '|REPLY-TAIL' }
+      }
+      return { text: 'handoff reply' }
+    },
+  })
+  const first = await open({ op: 'send', target: 'dsh', text: taskText, reviewMode: 'off' })
+  const jobId = first.jobId
+  const longSend = await open({ op: 'send', target: 'codex', text: 'long-result', reviewMode: 'off' })
+  const quotedSend = await open({
+    op: 'send',
+    target: 'grok',
+    text: 'Continue without task',
+    referenceId: jobId,
+    referencePart: 'result',
+  })
+  const taskSend = await open({
+    op: 'send',
+    target: 'grok',
+    text: 'Continue with task',
+    referenceId: jobId,
+    referencePart: 'result',
+    includeReferenceTask: true,
+  })
+  const state = await settled(room)
+  const source = state.jobs[0]
+  assert.equal(source.result.truncated, false)
+  assert.equal(source.result.text, sourceText)
+
+  const quoted = state.jobs.find((job) => job.id === quotedSend.jobId)
+  assert.ok(quoted.reference.length <= 4000)
+  assert.ok(quoted.reference.startsWith('REF-HEAD|'))
+  assert.ok(quoted.reference.endsWith('|REF-TAIL'))
+  assert.match(quoted.reference, /截断/)
+  assert.match(quoted.reference, /来源不完整/)
+  assert.ok(quoted.reference.includes(jobId))
+  assert.ok(quoted.reference.includes('result'))
+  assert.equal(quoted.referenceInfo.jobId, jobId)
+  assert.equal(quoted.referenceInfo.part, 'result')
+  assert.equal(quoted.referenceInfo.truncated, true)
+  assert.equal(quoted.referenceInfo.sourceTruncated, false)
+  assert.equal(quoted.referenceInfo.taskTruncated, false)
+  assert.equal(quoted.referenceInfo.includeTask, false)
+  assert.equal(quoted.referenceInfo.sourceIncomplete, true)
+  assert.equal(quoted.includeReferenceTask, false)
+  assert.equal(quoted.reference.includes('TASK-HEAD'), false)
+  assert.equal(quoted.reference.includes('TASK-TAIL'), false)
+
+  const withTask = state.jobs.find((job) => job.id === taskSend.jobId)
+  assert.equal(withTask.referenceInfo.includeTask, true)
+  assert.equal(withTask.referenceInfo.taskTruncated, true)
+  assert.equal(withTask.referenceInfo.sourceIncomplete, true)
+  assert.ok(withTask.reference.startsWith('原任务\nTASK-HEAD|'))
+  assert.ok(withTask.reference.includes('|TASK-TAIL\n\n已回传的回复\n'))
+  assert.ok(withTask.reference.includes(`原始任务 ${jobId} · 原任务`))
+  assert.ok(withTask.reference.includes(`原始任务 ${jobId} · result`))
+  assert.ok(withTask.reference.length <= 4000 + 2000 + 20)
+
+  const longJob = state.jobs.find((job) => job.id === longSend.jobId)
+  assert.equal(longJob.result.truncated, true)
+  assert.ok(longJob.result.text.length <= 16000)
+  assert.ok(longJob.result.text.startsWith('REPLY-HEAD|'))
+  assert.ok(longJob.result.text.endsWith('|REPLY-TAIL'))
+  assert.match(longJob.result.text, /截断/)
+
+  const tiny = clipMiddle('0123456789', 5, '…')
+  assert.equal(tiny.truncated, true)
+  assert.ok(tiny.text.length <= 5)
+  assert.ok(tiny.text.startsWith('0'))
+  assert.ok(tiny.text.endsWith('9'))
+})
+
+test('custom API usage is passed through, estimates are marked, and unknown fields stay unknown', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-room-usage-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const secrets = require('../desktop/agent/secrets.cjs')
+  const originalReadKey = secrets.readKey
+  secrets.readKey = async () => 'test-key'
+  t.after(() => {
+    secrets.readKey = originalReadKey
+  })
+  const call = async (payload) => {
+    const providers = createProviders({
+      userData: root,
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => payload }),
+    })
+    return providers.dispatch(
+      { target: 'custom', text: 'ping', meta: {} },
+      {
+        signal: new AbortController().signal,
+        connection: {
+          id: 'room-api',
+          name: 'Demo',
+          baseUrl: 'https://host.test/v1',
+          model: 'demo',
+        },
+      },
+    )
+  }
+  const full = await call({
+    choices: [{ message: { content: 'pong' } }],
+    usage: { prompt_tokens: 11, completion_tokens: 7, total_tokens: 18 },
+  })
+  assert.equal(full.text, 'pong')
+  assert.deepEqual(full.usage, { promptTokens: 11, completionTokens: 7, totalTokens: 18, estimated: false })
+
+  const partial = await call({
+    choices: [{ message: { content: 'pong' } }],
+    usage: { total_tokens: 9 },
+  })
+  assert.deepEqual(partial.usage, { totalTokens: 9, estimated: false })
+  assert.equal('promptTokens' in partial.usage, false)
+  assert.equal('completionTokens' in partial.usage, false)
+
+  const promptOnly = await call({
+    choices: [{ message: { content: 'pong' } }],
+    usage: { prompt_tokens: 4 },
+  })
+  assert.deepEqual(promptOnly.usage, { promptTokens: 4, estimated: false })
+  assert.equal('completionTokens' in promptOnly.usage, false)
+  assert.equal('totalTokens' in promptOnly.usage, false)
+
+  const explicitZero = await call({
+    choices: [{ message: { content: 'pong' } }],
+    usage: { prompt_tokens: 0, completion_tokens: 6 },
+  })
+  assert.deepEqual(explicitZero.usage, {
+    promptTokens: 0,
+    completionTokens: 6,
+    totalTokens: 6,
+    estimated: false,
+  })
+
+  const estimated = await call({ choices: [{ message: { content: 'pong' } }] })
+  assert.equal(estimated.usage.estimated, true)
+  assert.ok(estimated.usage.promptTokens > 0)
+  assert.ok(estimated.usage.completionTokens > 0)
+  assert.equal(estimated.usage.totalTokens, estimated.usage.promptTokens + estimated.usage.completionTokens)
+
+  const { room, open } = fixture(t, {
+    async dispatch() {
+      return { text: 'Done', usage: { promptTokens: 5, totalTokens: 5, estimated: true } }
+    },
+  })
+  await open({ op: 'send', target: 'grok', text: 'usage' })
+  const state = await settled(room)
+  assert.deepEqual(state.jobs[0].result.usage, { promptTokens: 5, totalTokens: 5, estimated: true })
 })

@@ -309,7 +309,13 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
             throw Error(apiKey ? String(error.message).split(apiKey).join('[redacted]') : error.message)
           })
         if (!result.text.trim()) throw Error('模型没有返回文本')
-        return { text: result.text, reportedModel: result.reportedModel, reportedEffort: result.reportedEffort }
+        const usage = result.usage
+        return {
+          text: result.text,
+          reportedModel: result.reportedModel,
+          reportedEffort: result.reportedEffort,
+          ...(usage ? { usage } : {}),
+        }
       }
 
       const bins = discover(grokPath)

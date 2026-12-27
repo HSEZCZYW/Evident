@@ -8,6 +8,7 @@ import './model-room.css'
 
 const stages = { dispatch: '等待模型回传', medium: 'Medium 复核中', high: 'High 复核中' }
 const verdicts = { pass: '通过', issues: '发现问题', inconclusive: '证据不足', escalate: '需要深入复核' }
+const acceptanceLabels = { unaccepted: '未验收', needs_review: '需核对', accepted: '已验收' }
 const blankConnection = { name: '', model: '', baseUrl: '', key: '' }
 
 function RoomSettings({ room, run, close }) {
@@ -114,18 +115,94 @@ function RoomConnection({ item, edit }) {
 }
 
 function RoomReply({ label, result, onQuote }) {
+  const usage = usageText(result.usage)
   return (
     <div className="model-room-reply">
       <div className="model-room-byline">
         <ChatIdentity meta={result.meta} fallback={label} />
-        {result.verdict && <span>{verdicts[result.verdict]}</span>}
+        {result.verdict && <span>复核结论：{verdicts[result.verdict] || result.verdict}</span>}
         <Button type="button" tone="bare" onClick={onQuote}>
           引用
         </Button>
       </div>
       <MarkdownMessage text={result.text} />
-      {result.truncated && <small>显示的回复已截断。</small>}
+      {usage && <small>{usage}</small>}
+      {result.truncated && <small>回复已截断，证据不完整。</small>}
       {result.toolErrors > 0 && <small>DSH 报告 {result.toolErrors} 次工具失败，请查看复核结果。</small>}
+    </div>
+  )
+}
+
+function usageText(usage) {
+  if (!usage || typeof usage !== 'object') return ''
+  const parts = []
+  if (Number.isFinite(usage.promptTokens)) parts.push('输入 ' + usage.promptTokens)
+  if (Number.isFinite(usage.completionTokens)) parts.push('输出 ' + usage.completionTokens)
+  if (Number.isFinite(usage.totalTokens)) parts.push('合计 ' + usage.totalTokens)
+  if (!parts.length) return ''
+  return (usage.estimated === false ? 'API 报告 Token 用量：' : '估算 Token 用量：') + parts.join(' · ')
+}
+
+function RoomReference({ job }) {
+  const info =
+    job.referenceInfo ||
+    (job.referenceId ? { jobId: job.referenceId, part: job.referencePart, sourceIncomplete: false } : null)
+  return (
+    <details>
+      <summary>
+        引用的回复 · {profileText(job.referenceMeta, '来源未记录').provider}
+        {info?.sourceIncomplete ? ' · 来源不完整（已截断）' : ''}
+      </summary>
+      {info && (
+        <small className={info.sourceIncomplete ? 'model-room-warning' : undefined}>
+          来源任务 {info.jobId} · {info.part === 'result' ? '模型回复' : info.part + ' 复核'}
+          {info.sourceIncomplete ? ' · 引用已截断，请核对原文' : ''}
+          {info.taskTruncated ? ' · 附带的原任务已截断' : ''}
+        </small>
+      )}
+      {job.referenceMeta && <ChatIdentity meta={job.referenceMeta} />}
+      <p>{job.reference}</p>
+    </details>
+  )
+}
+
+function RoomAcceptance({ job, disabled, decide }) {
+  const acceptance = job.acceptance || { status: 'unaccepted', accepted: false, reasons: [] }
+  const status = acceptance.status || (acceptance.accepted ? 'accepted' : 'unaccepted')
+  const needsReview = status === 'needs_review' || acceptance.reasons?.length > 0
+  return (
+    <div className={'model-room-acceptance model-room-acceptance-' + status} role="status">
+      <div className="model-room-acceptance-head">
+        <strong>任务{acceptanceLabels[status] || '未验收'}</strong>
+        {job.status === 'completed' && !acceptance.accepted && <span>模型已返回，请核对交付内容。</span>}
+        {job.result && job.status !== 'running' && !acceptance.accepted && (
+          <Button
+            type="button"
+            disabled={disabled}
+            onClick={() =>
+              decide({ jobId: job.id, accepted: true, confirm: needsReview })
+            }
+          >
+            {needsReview ? '核对后确认验收' : '确认验收'}
+          </Button>
+        )}
+        {acceptance.accepted && job.status !== 'running' && (
+          <Button
+            type="button"
+            disabled={disabled}
+            onClick={() => decide({ jobId: job.id, accepted: false })}
+          >
+            撤销验收
+          </Button>
+        )}
+      </div>
+      {acceptance.reasons?.length > 0 && (
+        <ul>
+          {acceptance.reasons.map((reason) => (
+            <li key={reason}>{reason}</li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
@@ -267,13 +344,7 @@ function Room({ host }) {
                 <time>{date(job.created)}</time>
               </div>
               <p>{job.text}</p>
-              {job.reference && (
-                <details>
-                  <summary>引用的回复 · {profileText(job.referenceMeta, '来源未记录').provider}</summary>
-                  {job.referenceMeta && <ChatIdentity meta={job.referenceMeta} />}
-                  <p>{job.reference}</p>
-                </details>
-              )}
+              {job.reference && <RoomReference job={job} />}
             </div>
             {job.result && (
               <RoomReply label={job.label} result={job.result} onQuote={() => quote(job, 'result')} />
@@ -297,6 +368,11 @@ function Room({ host }) {
                 {job.error}
               </div>
             )}
+            <RoomAcceptance
+              job={job}
+              disabled={pending}
+              decide={(fields) => act('accept', fields)}
+            />
             {job.target === 'dsh' && job.result && job.status !== 'running' && room.availability.codex && (
               <div className="row wrap model-room-review-actions">
                 {!job.medium && (
@@ -405,14 +481,14 @@ function Room({ host }) {
         )}
         {reference && (
           <div className="model-room-reference">
-            <span>附带 {reference.label} 的回复（最多 4000 字）</span>
+            <span>附带 {reference.label} 的回复（最多保留首尾 4000 字）</span>
             <label className="model-room-write">
               <input
                 type="checkbox"
                 checked={reference.includeTask}
                 onChange={(event) => setReference({ ...reference, includeTask: event.target.checked })}
               />
-              附上原任务（最多 2000 字）
+              附上原任务（最多保留首尾 2000 字）
             </label>
             <Button icon={X} type="button" tone="bare" title="移除引用" onClick={() => setReference(null)} />
           </div>

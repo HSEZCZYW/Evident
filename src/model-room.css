@@ -104,6 +104,46 @@
   overflow-wrap: anywhere;
 }
 
+.model-room-acceptance {
+  display: grid;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px dashed var(--edge);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.model-room-acceptance-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.model-room-acceptance-head span,
+.model-room-acceptance ul,
+.model-room-warning,
+.model-room-reply > small {
+  color: var(--dim);
+}
+
+.model-room-acceptance-head > button {
+  margin-left: auto;
+}
+
+.model-room-acceptance ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.model-room-acceptance-needs_review {
+  border-color: var(--red);
+}
+
+.model-room-acceptance-accepted {
+  border-color: var(--accent);
+}
+
 .model-room-compose {
   display: grid;
   gap: 9px;
