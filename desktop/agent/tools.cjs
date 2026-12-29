@@ -9,6 +9,76 @@ const { normalizeStudy, expandStudy, studyProgress } = require('../study.mjs')
 const { ablation, analysisReport, compareSeeds } = require('../comparison.mjs')
 const { briefFromStore } = require('../brief.mjs')
 const { record } = require('../store.cjs')
+const { redact } = require('./secrets.cjs')
+
+const RULE_ACTIONS = ['all', 'resume', 'handoff', 'report']
+const core = require('../continuity.mjs')
+
+function safeText(value, max = 500) {
+  return typeof value === 'string' ? redact(value).slice(0, max) : ''
+}
+
+function publicRule(rule) {
+  if (!rule || typeof rule !== 'object') return null
+  if (rule.source !== 'user') return null
+  if (!RULE_ACTIONS.includes(rule.action) || !['note', 'block'].includes(rule.kind)) return null
+  if (typeof rule.text !== 'string' || !rule.text.trim()) return null
+  return {
+    id: safeText(rule.id, 100),
+    at: safeText(rule.at, 80),
+    taskId: typeof rule.taskId === 'string' ? rule.taskId.slice(0, 200) : '',
+    text: safeText(rule.text, 500),
+    action: rule.action,
+    kind: rule.kind,
+    source: 'user',
+  }
+}
+
+function activeRulesFor(project, taskId, actions = RULE_ACTIONS) {
+  const scopeId = typeof taskId === 'string' ? taskId : ''
+  const wanted = Array.isArray(actions) ? actions : [actions]
+  const rules = []
+  const seen = new Set()
+  for (const action of wanted) {
+    if (!RULE_ACTIONS.includes(action)) continue
+    const list = core.activeRules(project, scopeId, action)
+    if (!Array.isArray(list)) continue
+    for (const raw of list) {
+      const rule = publicRule(raw)
+      if (!rule) continue
+      if (rule.taskId && (!scopeId || rule.taskId !== scopeId)) continue
+      if (!(rule.action === 'all' || rule.action === action)) continue
+      const key = rule.id || JSON.stringify([rule.at, rule.taskId, rule.text, rule.action, rule.kind])
+      if (seen.has(key)) continue
+      seen.add(key)
+      rules.push(rule)
+    }
+  }
+  return rules.sort((a, b) => String(b.at).localeCompare(String(a.at)))
+}
+
+function scopeRules(project, taskId) {
+  return activeRulesFor(project, taskId, RULE_ACTIONS)
+}
+
+function blockRuleFor(project, taskId, action) {
+  return activeRulesFor(project, taskId, [action]).find((rule) =>
+    rule.kind === 'block' && (rule.action === 'all' || rule.action === action)) || null
+}
+
+function reportBlockRule(project, targetTaskId, currentTaskId) {
+  const ids = [...new Set([targetTaskId, currentTaskId].filter((id) => typeof id === 'string' && id))]
+  for (const id of ids) {
+    const rule = blockRuleFor(project, id, 'report')
+    if (rule) return rule
+  }
+  return null
+}
+
+function assertReportAllowed(project, targetTaskId, currentTaskId) {
+  const rule = reportBlockRule(project, targetTaskId, currentTaskId)
+  if (rule) throw Error('连续记忆规则禁止写入分析报告：' + (rule.text || '禁止 report'))
+}
 
 const PAGES = {
   home: '工作台',
@@ -32,6 +102,18 @@ const TOOLS = [
     risk: 'read',
     description: '查看已保存实验方案的研究范围、总运行数及进度。可指定实验任务编号。',
     parameters: { type: 'object', properties: { taskId: { type: 'string' } }, additionalProperties: false },
+  },
+  {
+    name: 'get_handoff',
+    title: '查看任务交接卡',
+    risk: 'read',
+    description: '读取指定实验方案的只读交接摘要。必须明确方案编号；任务编号取自当前已选范围或显式选择，不能跨当前已选任务。只返回安全摘要和交接卡文本，不含文件路径、参数、密钥或检查点原始记录，也不能启动或提交实验。',
+    parameters: {
+      type: 'object',
+      properties: { taskId: { type: 'string' }, studyId: { type: 'string' } },
+      required: ['studyId'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'save_study',
@@ -335,6 +417,11 @@ async function execute(name, rawArgs, ctx) {
   const currentScope = !args.taskId || args.taskId === ctx.taskId
   if (currentScope && ctx.taskId && args.taskId === '') args.taskId = ctx.taskId
   if (name === 'inspect_task' && !args.taskId && !args.title && ctx.taskId) args.taskId = ctx.taskId
+  if (name === 'get_handoff') {
+    if (ctx.taskId && args.taskId && args.taskId !== ctx.taskId)
+      throw Error('不能读取当前已选任务之外的交接卡')
+    if (!args.taskId && ctx.taskId) args.taskId = ctx.taskId
+  }
   if (currentScope && ctx.dataset && !args.dataset &&
       ['summarize_results', 'check_results', 'compare_methods', 'mentor_review', 'save_report'].includes(name)) {
     args.dataset = ctx.dataset
@@ -387,6 +474,7 @@ function prepareWrite(tool, args, project, currentTaskId) {
   if (tool.name === 'save_report') {
     const task = findTask(project, { taskId: args.taskId || currentTaskId })
     if (!task) throw Error('请先指定实验任务')
+    assertReportAllowed(project, task.id, currentTaskId)
     const scope = datasetOf(project, { ...args, taskId: task.id }, task.id)
     if (!scope.dataset) throw Error('这个任务还没有可写入的结果')
     const table = summarize(scope.runs, scope.dataset)
@@ -431,6 +519,77 @@ async function run(name, args, ctx) {
         total: progress.total, counts: progress.counts, methods: study.variants.map((row) => row.method).slice(0, 30),
         datasets: study.datasets.map((row) => row.name) }
     }) }
+  }
+  if (name === 'get_handoff') {
+    const studyId = typeof args.studyId === 'string' ? args.studyId.trim() : ''
+    if (!studyId) throw Error('请明确指定实验方案编号')
+    const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+    if (ctx.taskId && taskId && taskId !== ctx.taskId)
+      throw Error('不能读取当前已选任务之外的交接卡')
+    if (!taskId) throw Error('请明确指定实验任务，或先在当前范围选择实验任务')
+    const task = findTask(project, { taskId })
+    if (!task) throw Error('找不到实验任务')
+    const study = (project.studies || []).find((item) => item && item.id === studyId)
+    if (!study) throw Error('找不到实验方案')
+    if (study.taskId !== task.id) throw Error('实验方案与实验任务不匹配')
+    const jobs = store.jobs(projectId)
+    const handoff = core.buildHandoff(project, jobs, { taskId: task.id, studyId: study.id })
+    if (!handoff || typeof handoff !== 'object') throw Error('交接卡生成失败')
+    const blocked = (Array.isArray(handoff.blocked) ? handoff.blocked : [])
+      .filter((item) => typeof item === 'string' && item.trim())
+      .slice(0, 20)
+      .map((item) => redact(item.trim()).slice(0, 300))
+    const handoffBlocks = activeRulesFor(project, task.id, ['resume', 'handoff'])
+      .filter((rule) => rule.kind === 'block' &&
+        (rule.action === 'all' || rule.action === 'resume' || rule.action === 'handoff'))
+    if (!blocked.length && handoffBlocks.length) {
+      for (const rule of handoffBlocks.slice(0, 20))
+        blocked.push(redact('续跑或交接受规则限制：' + rule.text).slice(0, 300))
+    }
+    const resumeBlocked = blocked.length > 0 || handoffBlocks.length > 0
+    const canShare = handoff.canShare === true && !resumeBlocked
+    const counts = {}
+    if (handoff.counts && typeof handoff.counts === 'object') {
+      for (const [key, value] of Object.entries(handoff.counts)) {
+        if (/^[a-z]+$/.test(key) && Number.isFinite(value)) counts[key] = value
+      }
+    }
+    const rows = (Array.isArray(handoff.rows) ? handoff.rows : []).slice(0, 200).map((row) => ({
+      dataset: safeText(row?.dataset, 180),
+      method: safeText(row?.method, 500),
+      seed: safeText(String(row?.seed ?? ''), 64),
+      status: safeText(row?.status, 40),
+      resultId: safeText(row?.resultId, 100),
+      jobId: safeText(row?.jobId, 100),
+    }))
+    const rawRules = Array.isArray(handoff.rules)
+      ? handoff.rules : activeRulesFor(project, task.id, ['all', 'resume', 'handoff'])
+    const rules = rawRules.map(publicRule).filter((rule) => rule &&
+      (rule.taskId === '' || rule.taskId === task.id) &&
+      (rule.action === 'all' || rule.action === 'resume' || rule.action === 'handoff'))
+    let markdown = canShare && typeof handoff.markdown === 'string'
+      ? redact(handoff.markdown).slice(0, 20000) : ''
+    const privateValues = [
+      task.path, task.mirror, typeof task.remote === 'string' ? task.remote : '',
+      study.binding && study.binding.script, handoff.checkpoint && handoff.checkpoint.id,
+      handoff.checkpoint && handoff.checkpoint.signature, handoff.signature,
+    ].filter((value) => typeof value === 'string' && value.length >= 4)
+    for (const value of new Set(privateValues)) markdown = markdown.split(value).join('')
+    return {
+      projectId: safeText(handoff.projectId || projectId, 100),
+      taskId: task.id,
+      studyId: study.id,
+      taskTitle: safeText(handoff.taskTitle ?? task.title, 200),
+      studyTitle: safeText(handoff.studyTitle ?? study.title, 200),
+      remote: Boolean(handoff.remote ?? task.remote),
+      counts,
+      rows,
+      rules,
+      stale: Boolean(handoff.stale),
+      blocked,
+      canShare,
+      markdown,
+    }
   }
   if (name === 'project_overview') {
     return {
@@ -558,6 +717,7 @@ async function run(name, args, ctx) {
   if (name === 'save_report') {
     const task = findTask(project, { taskId: args.taskId || ctx.taskId })
     if (!task) throw Error('请先指定实验任务')
+    assertReportAllowed(project, task.id, ctx.taskId)
     const scope = datasetOf(project, args, task.id)
     if (!scope.dataset) throw Error('这个任务还没有可写入的结果')
     const table = summarize(scope.runs.filter((run) => !run.excluded), scope.dataset)
@@ -605,4 +765,4 @@ function enrichContext(project, text, context, taskId, dataset = '') {
   return full.length <= 8000 ? full : full.slice(0, 7950) + '\n[摘要已截断，请按任务和数据集调用工具核对原始结果]'
 }
 
-module.exports = { TOOLS, PAGES, schemas, execute, enrichContext, toolOf }
+module.exports = { TOOLS, PAGES, schemas, execute, enrichContext, toolOf, scopeRules, activeRulesFor }

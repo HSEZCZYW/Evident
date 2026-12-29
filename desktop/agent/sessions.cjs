@@ -15,7 +15,7 @@ function assertId(value, label) {
 function cleanUsage(usage) {
   if (!usage || typeof usage !== 'object') return null
   const next = {}
-  for (const key of ['promptTokens', 'completionTokens', 'totalTokens']) {
+  for (const key of ['promptTokens', 'completionTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens']) {
     if (Number.isFinite(usage[key])) next[key] = usage[key]
   }
   if (typeof usage.estimated === 'boolean') next.estimated = usage.estimated

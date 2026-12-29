@@ -1,0 +1,301 @@
+{
+  "upstream": {
+    "repository": "https://github.com/milind-soni/OpenMausBot",
+    "version": "0.1.223",
+    "commit": "1aa6f5fc2855e8fad4aafe66b96208a261b2a83d",
+    "packageVersion": "0.1.223",
+    "license": "Apache-2.0",
+    "licenseFiles": [
+      "LICENSE",
+      "NOTICE",
+      "LICENSING.md"
+    ],
+    "enterprise": {
+      "excluded": true,
+      "copied": false,
+      "reason": "enterprise/ is source-available under the OpenMausBot Enterprise License, not Apache-2.0; the pinned local snapshot contained no enterprise/ directory and no enterprise file was copied"
+    },
+    "runtimeDependencies": [
+      {
+        "name": "zod",
+        "version": "4.6.7",
+        "reason": "upstream server/runtime/store.ts schema validation"
+      }
+    ]
+  },
+  "vendoredFiles": [
+    {
+      "path": "runtime-entry.ts",
+      "upstream": "Evident wrapper (not upstream)",
+      "mode": "evident wrapper re-exporting vendored runtime modules",
+      "sha256": "75e2d3744eb3c7f0520601e44d14e749a0db67057fd54035fb500a27fb75d458",
+      "bytes": 521
+    },
+    {
+      "path": "dist/runtime.mjs",
+      "upstream": "esbuild bundle of vendor/openmaus/runtime-entry.ts (vendored upstream runtime)",
+      "mode": "generated esbuild bundle; imports zod and node built-ins only",
+      "sha256": "19d0bf9bebd6faec2a43c31c8707f79182cbb5459b3edfebbe290d2626ce136f",
+      "bytes": 105426
+    },
+    {
+      "path": "frontend/embedded-chat-README.md",
+      "upstream": "examples/embedded-chat/README.md",
+      "mode": "verbatim",
+      "sha256": "47df93e641011b15ce7f0a4a20b64d9946013c74c49ab20de2d6f21393883374",
+      "bytes": 5331
+    },
+    {
+      "path": "frontend/embedded-chat.css",
+      "upstream": "examples/embedded-chat/index.html (CSS extracted and scoped)",
+      "mode": "adapted: extracted from upstream page <style>, selectors scoped under .openmaus-native, cancel styling added",
+      "sha256": "e07ac19a57b21b4c6680f2c74cf0d59d026ad16e4af0fc44cff47f2cae0f4e53",
+      "bytes": 4291
+    },
+    {
+      "path": "frontend/embedded-chat.html",
+      "upstream": "examples/embedded-chat/index.html",
+      "mode": "verbatim",
+      "sha256": "6c89081e9e191a274c75ecaa5fad47a8747bfc5473454a326d43d424d25cc343",
+      "bytes": 12493
+    },
+    {
+      "path": "frontend/embedded-chat.mjs",
+      "upstream": "examples/embedded-chat/index.html (script adapted to Evident IPC)",
+      "mode": "adapted: upstream chat page state machine, transport switched to Evident IPC, added cancel control and Chinese labels",
+      "sha256": "34bcdfebb5bd7eaad5bcf86b4e200155d3f698ccd9f5f85b743ac952fb433ee4",
+      "bytes": 9411
+    },
+    {
+      "path": "packages/phone-protocol/src/approval-mode.ts",
+      "upstream": "packages/phone-protocol/src/approval-mode.ts",
+      "mode": "verbatim",
+      "sha256": "2d9b438bbf514e4a9903ccd4e2975a5aba87ca04959a2b92cd15cd938eb0ea0b",
+      "bytes": 6994
+    },
+    {
+      "path": "packages/phone-protocol/src/bot-access.ts",
+      "upstream": "packages/phone-protocol/src/bot-access.ts",
+      "mode": "verbatim",
+      "sha256": "978a8baac9d7b961bebbdc401e58d55eeb5cc0b3cfafe2a305eabf61a4effbe2",
+      "bytes": 5315
+    },
+    {
+      "path": "packages/phone-protocol/src/default-bot.ts",
+      "upstream": "packages/phone-protocol/src/default-bot.ts",
+      "mode": "verbatim",
+      "sha256": "38fb1d466d353dcdffcc597233a7e4d2e25938161a54c6fd7d59ec1c4d622827",
+      "bytes": 3286
+    },
+    {
+      "path": "packages/phone-protocol/src/departments.ts",
+      "upstream": "packages/phone-protocol/src/departments.ts",
+      "mode": "verbatim",
+      "sha256": "deb7e4e39ffc9df924002df9a8aed2623554868c5cfa45092021c9fe3a41f38c",
+      "bytes": 11784
+    },
+    {
+      "path": "packages/phone-protocol/src/effort-levels.ts",
+      "upstream": "packages/phone-protocol/src/effort-levels.ts",
+      "mode": "verbatim",
+      "sha256": "7c1b4c85529aeb7d1de805e58f99b86383d7dd44c4a6e8fd05b15b489af4f149",
+      "bytes": 816
+    },
+    {
+      "path": "packages/phone-protocol/src/meeting-blockers.ts",
+      "upstream": "packages/phone-protocol/src/meeting-blockers.ts",
+      "mode": "verbatim",
+      "sha256": "ec5c9c5e7141de9214b6caf2a85d66acb01851fa4938a982c49c3208e63568c3",
+      "bytes": 1103
+    },
+    {
+      "path": "packages/phone-protocol/src/thread-list.ts",
+      "upstream": "packages/phone-protocol/src/thread-list.ts",
+      "mode": "verbatim",
+      "sha256": "10fc519d172a4c9fe05bad882e8b362cd73680717053ce18dc22e7b1e59ec40b",
+      "bytes": 9913
+    },
+    {
+      "path": "packages/phone-protocol/src/wire.ts",
+      "upstream": "packages/phone-protocol/src/wire.ts",
+      "mode": "verbatim",
+      "sha256": "63b9c7724ac31a751f4aa17739c3bdcc8e71326949d024724c5bc87b22eb7939",
+      "bytes": 62413
+    },
+    {
+      "path": "server/audience.ts",
+      "upstream": "server/audience.ts",
+      "mode": "verbatim",
+      "sha256": "689582a8f5336a6951cdd55b2bf9def12296d55d41a0849c8a6f62ec879920aa",
+      "bytes": 3808
+    },
+    {
+      "path": "server/bot-visibility.ts",
+      "upstream": "server/bot-visibility.ts",
+      "mode": "verbatim",
+      "sha256": "96da8bbbec71abd96d763f4d2d64860909029f074e9f09a1ebef34fd34456f18",
+      "bytes": 44282
+    },
+    {
+      "path": "server/department-access.ts",
+      "upstream": "server/department-access.ts",
+      "mode": "verbatim",
+      "sha256": "fb1cee42609fd2b06b4c112ab1fb676088d17694c5962d39679fc707181256a2",
+      "bytes": 7423
+    },
+    {
+      "path": "server/host-fault.ts",
+      "upstream": "server/host-fault.ts",
+      "mode": "verbatim",
+      "sha256": "19a4a55759f6feae62a4828efa1f804a213ad49bb11521d8a5bcf88aab48d287",
+      "bytes": 6055
+    },
+    {
+      "path": "server/peer-provenance.ts",
+      "upstream": "server/peer-provenance.ts",
+      "mode": "verbatim",
+      "sha256": "41b7c52ecf3bed7fd5e376a60942e1ad0013ef742c06154b6097183387337fd2",
+      "bytes": 12499
+    },
+    {
+      "path": "server/peer-roster.ts",
+      "upstream": "server/peer-roster.ts",
+      "mode": "verbatim",
+      "sha256": "ffe587261289fc83eb6f926722a076e57b39542c11389b7b4da471b8d9e91ad7",
+      "bytes": 32586
+    },
+    {
+      "path": "server/provenance-label.ts",
+      "upstream": "server/provenance-label.ts",
+      "mode": "verbatim",
+      "sha256": "584123b44e79756f0bda5af18b791864fa1137b47c25ca243290bfceaacde301",
+      "bytes": 5901
+    },
+    {
+      "path": "server/same-request.ts",
+      "upstream": "server/same-request.ts",
+      "mode": "verbatim",
+      "sha256": "41514800038460728d06dd9aa2c2ac2f2bdd9a54a7cbdfe5d48c928de1967373",
+      "bytes": 1234
+    },
+    {
+      "path": "server/perf/loop-pause.ts",
+      "upstream": "server/perf/loop-pause.ts",
+      "mode": "verbatim",
+      "sha256": "3a0d12b84158033791d809b043df03a9ff917f8cedc15f8635a0896558b4867e",
+      "bytes": 842
+    },
+    {
+      "path": "server/perf/loop-stalls.ts",
+      "upstream": "server/perf/loop-stalls.ts",
+      "mode": "verbatim",
+      "sha256": "b0d672ede08aa8caf9b71c6f98b4e88c64614dd439a1d9e3e4fdfb42b5805c88",
+      "bytes": 13931
+    },
+    {
+      "path": "server/runtime/envelope.ts",
+      "upstream": "server/runtime/envelope.ts",
+      "mode": "verbatim",
+      "sha256": "5813b004ad56515b0eebca2b78a1f14815c5d6f5f34059fdb1ce2566495086f3",
+      "bytes": 22257
+    },
+    {
+      "path": "server/runtime/level.ts",
+      "upstream": "server/runtime/level.ts",
+      "mode": "verbatim",
+      "sha256": "dc712bbbb75ba791fb20208b5e2ef6944536432d61e1eb5a694e426f4613c442",
+      "bytes": 1635
+    },
+    {
+      "path": "server/runtime/questions.ts",
+      "upstream": "server/runtime/questions.ts",
+      "mode": "verbatim",
+      "sha256": "78d3e153a0f7950c59672168e38408787870e2b17c208a59b17de2d919275ebf",
+      "bytes": 5932
+    },
+    {
+      "path": "server/runtime/runtime.ts",
+      "upstream": "server/runtime/runtime.ts",
+      "mode": "verbatim",
+      "sha256": "d56526864a93e000ba1445be316849951256e1b0ffd60d37c860ee78cf22ff78",
+      "bytes": 55301
+    },
+    {
+      "path": "server/runtime/store.ts",
+      "upstream": "server/runtime/store.ts",
+      "mode": "verbatim",
+      "sha256": "9cac4d314b71b0f187933c822778f513d225310154358bf7c7ac0a587fdd890a",
+      "bytes": 22109
+    },
+    {
+      "path": "server/runtime/tree.ts",
+      "upstream": "server/runtime/tree.ts",
+      "mode": "verbatim",
+      "sha256": "1c6526e72857c8a39789ab19827c200baaac53a1306c2ad7ce5aad29d3db7a30",
+      "bytes": 11991
+    },
+    {
+      "path": "server/runtime/types.ts",
+      "upstream": "server/runtime/types.ts",
+      "mode": "verbatim",
+      "sha256": "b4d9e20b6a982ba53f76b2e96b56c36092ce1bfc0a8ce29d5262b907975242ff",
+      "bytes": 19803
+    },
+    {
+      "path": "shared/approval-mode.ts",
+      "upstream": "shared/approval-mode.ts",
+      "mode": "verbatim",
+      "sha256": "07327f763c76090329d5b090c15cb4e95cc1b1a8b9263326d1f9032198cdebf7",
+      "bytes": 65
+    },
+    {
+      "path": "shared/bot-access.ts",
+      "upstream": "shared/bot-access.ts",
+      "mode": "verbatim",
+      "sha256": "cf99cc4c081d8f1d1d9d96bc8126bfa96713f1ff50b0124715b713f60bc89469",
+      "bytes": 62
+    },
+    {
+      "path": "shared/bot-owner.ts",
+      "upstream": "shared/bot-owner.ts",
+      "mode": "verbatim",
+      "sha256": "6850f201c9e44ad99e2cf489a3c0f8e598509923ee2727391821b649daac4678",
+      "bytes": 2649
+    },
+    {
+      "path": "shared/default-bot.ts",
+      "upstream": "shared/default-bot.ts",
+      "mode": "verbatim",
+      "sha256": "2a02b196d4a7fb9f55cf28a379075f4bbd652855a8edc5f4d964873f8e6fbf36",
+      "bytes": 63
+    },
+    {
+      "path": "shared/department-reach.ts",
+      "upstream": "shared/department-reach.ts",
+      "mode": "verbatim",
+      "sha256": "1b1ab691e00b7dd0fa85ca62339d006837727e0d740ec325ce11adda7d6e2789",
+      "bytes": 5992
+    },
+    {
+      "path": "shared/departments.ts",
+      "upstream": "shared/departments.ts",
+      "mode": "verbatim",
+      "sha256": "0e7acc38d392cc088f68205e97b5149699765c12963b73c537f2757197554811",
+      "bytes": 63
+    },
+    {
+      "path": "shared/redact.ts",
+      "upstream": "shared/redact.ts",
+      "mode": "verbatim",
+      "sha256": "1f9b7e64feeee6599f25df8a693df37f53f30ff4d19d4cdf9f4a9fc50b932e62",
+      "bytes": 21567
+    },
+    {
+      "path": "shared/wire.ts",
+      "upstream": "shared/wire.ts",
+      "mode": "verbatim",
+      "sha256": "b27613338ce7d37f33994c6c34d48a8b7787648a5eae6dd320da801516fb3170",
+      "bytes": 518
+    }
+  ]
+}

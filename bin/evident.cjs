@@ -604,6 +604,8 @@ COMMANDS.push({
 })
 
 COMMANDS.push(...require('./workflows.cjs')({ CliError, parseArgs, requireOption, resolveProject }))
+COMMANDS.push(...require('./budget.cjs')({ CliError, parseArgs, requireOption, resolveProject }))
+COMMANDS.push(...require('./group.cjs')({ CliError, parseArgs, requireOption, resolveProject }))
 
 function resolveCommand(tokens) {
   let best = null

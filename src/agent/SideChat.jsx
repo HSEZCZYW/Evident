@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUp,
   ChevronDown,
+  ClipboardList,
   Copy,
   History,
   Infinity,
@@ -18,6 +19,8 @@ import { Button, Field, useApp, invoke } from '../ui'
 import { checks, latex, scopedRuns, summarize } from '../../desktop/domain.mjs'
 import { MarkdownMessage } from './MarkdownMessage'
 import { ChatIdentity } from '../ChatIdentity'
+import { UsageBudget } from './UsageBudget'
+import { requestExecutionPlan, selectExecutionStudy } from '../ExecutionPanel'
 import general from '../../desktop/chat-scope.json'
 import './agent.css'
 
@@ -29,11 +32,40 @@ const MODES = [
 const PLACEHOLDER = '规划、分析，/ 技能，@ 上下文'
 const FOLLOWUPS = ['总结今日研究', '比较当前两种方法', '检查缺失种子']
 
+export function openExecutionPlan({
+  project,
+  taskId = '',
+  standalone = false,
+  navigate,
+  go,
+  focusTask,
+  toast,
+} = {}) {
+  if (standalone) return null
+  const study = selectExecutionStudy(project, taskId)
+  if (!study) {
+    if (typeof focusTask === 'function' && taskId) focusTask(taskId)
+    if (typeof navigate === 'function') navigate({ page: 'study', taskId: taskId || '' })
+    else if (typeof go === 'function') go('study')
+    return null
+  }
+  requestExecutionPlan(project?.id || '', study.id, 1, study.taskId ? { taskId: study.taskId } : {})
+  if (typeof toast === 'function') toast('已发起只读执行计划，请在实验方案页核对并确认')
+  const target = { page: 'study', taskId: study.taskId || taskId || '', studyId: study.id }
+  if (typeof navigate === 'function') navigate(target)
+  else {
+    if (typeof focusTask === 'function') focusTask(study.taskId || '')
+    if (typeof go === 'function') go('study')
+  }
+  return target
+}
+
 export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate, requestedSession, standalone, onScopeChange }) {
   const app = useApp()
   const { p, runs, dataset, task, taskId } = standalone
     ? { p: general, runs: [], taskId: '' } : app
   const scoped = scopedRuns(runs, taskId)
+  const executionStudy = standalone ? null : selectExecutionStudy(p, taskId)
   const names = [...new Set(scoped.map((r) => r.dataset))]
   const currentDataset = names.includes(dataset) ? dataset : names.length === 1 ? names[0] : ''
   const table = currentDataset
@@ -62,6 +94,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
   const [query, setQuery] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsTab, setSettingsTab] = useState('model')
   const [plusOpen, setPlusOpen] = useState(false)
   const [modeOpen, setModeOpen] = useState(false)
   const [skills, setSkills] = useState([])
@@ -252,6 +285,18 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
     await invoke('agent', { id: p.id, op: 'stop', requestId })
   }
 
+  function startExecutionPlan() {
+    openExecutionPlan({
+      project: p,
+      taskId,
+      standalone,
+      navigate: onNavigate,
+      go: app.go,
+      focusTask: app.focusTask,
+      toast: app.toast,
+    })
+  }
+
   function chooseSkill(id) {
     setSkill(id)
     setDraft((prev) => prev.replace(/(?:^|\s)\/[^\s/\\]*$/, '').trim())
@@ -335,7 +380,16 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           <button className="sidechat-icon" title="历史记录" onClick={() => setHistoryOpen((v) => !v)}>
             <History size={15} />
           </button>
-          <button className="sidechat-icon" title="模型设置" onClick={() => setSettingsOpen((v) => !v)}>
+          <button
+            className="sidechat-icon"
+            title="模型设置"
+            onClick={() => {
+              setSettingsOpen((v) => {
+                if (!v) setSettingsTab('model')
+                return !v
+              })
+            }}
+          >
             <Settings2 size={15} />
           </button>
           <button className="sidechat-icon" title="关闭研究助手" onClick={onClose}>
@@ -394,88 +448,114 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
         </div>
       )}
       {settingsOpen && settings && (
-        <form
-          className="sidechat-settings"
-          onSubmit={async (e) => {
-            e.preventDefault()
-            const form = new FormData(e.currentTarget)
-            const next = await invoke('agent', {
-              id: p.id,
-              op: 'saveSettings',
-              settings: {
-                provider: form.get('provider'),
-                baseUrl: form.get('baseUrl'),
-                model: form.get('model'),
-                effort: form.get('effort'),
-                temperature: Number(form.get('temperature')),
-                maxTokens: Number(form.get('maxTokens')),
-                timeoutMs: Number(form.get('timeoutMs')),
-                stream: form.get('stream') === 'on',
-              },
-            })
-            const key = String(form.get('key') || '')
-            if (key) await invoke('agent', { id: p.id, op: 'saveKey', provider: next.provider, key })
-            setSettings(await invoke('agent', { id: p.id, op: 'bootstrap' }).then((boot) => boot.settings))
-            setSettingsOpen(false)
-          }}
-        >
-          <Field label="Provider">
-            <select name="provider" defaultValue={settings.provider}>
-              <option value="deepseek">DeepSeek 官方 API</option>
-              <option value="openai">OpenAI-compatible</option>
-              <option value="custom">自定义 Base URL</option>
-              <option value="ollama">本地兼容服务</option>
-              <option value="mock">本地模拟模型</option>
-            </select>
-          </Field>
-          <Field label="Base URL">
-            <input name="baseUrl" defaultValue={settings.baseUrl} />
-          </Field>
-          <Field label="Model ID">
-            <input name="model" defaultValue={settings.model} />
-          </Field>
-          <Field label="推理档位" hint="仅在模型支持 reasoning_effort 时指定。默认不传此参数。">
-            <select name="effort" defaultValue={settings.effort}>
-              <option value="default">服务默认</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">Extra High</option>
-            </select>
-          </Field>
-          <Field label="API Key" hint={settings.hasKey ? '已保存加密密钥，留空则保持不变。' : '密钥只写入系统加密存储。'}>
-            <input name="key" type="password" autoComplete="off" />
-          </Field>
-          <Field label="Temperature">
-            <input name="temperature" type="number" step="0.1" min="0" max="2" defaultValue={settings.temperature} />
-          </Field>
-          <Field label="Max Output Tokens">
-            <input name="maxTokens" type="number" min="16" defaultValue={settings.maxTokens} />
-          </Field>
-          <Field label="请求超时（毫秒）">
-            <input name="timeoutMs" type="number" min="1000" defaultValue={settings.timeoutMs} />
-          </Field>
-          <label className="sidechat-check">
-            <input name="stream" type="checkbox" defaultChecked={settings.stream} /> 流式输出
-          </label>
-          <div className="row wrap">
-            <Button type="submit">保存设置</Button>
-            <Button
+        <div className="sidechat-settings">
+          <div className="sidechat-settings-tabs" role="tablist" aria-label="设置分类">
+            <button
               type="button"
-              onClick={async () => {
-                try {
-                  const result = await invoke('agent', { id: p.id, op: 'testConnection' })
-                  setError('')
-                  window.alert(result.preview || '连接成功')
-                } catch (e) {
-                  setError(e?.message || String(e))
-                }
+              role="tab"
+              aria-selected={settingsTab === 'model'}
+              className={settingsTab === 'model' ? 'on' : ''}
+              onClick={() => setSettingsTab('model')}
+            >
+              模型设置
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={settingsTab === 'budget'}
+              className={settingsTab === 'budget' ? 'on' : ''}
+              onClick={() => setSettingsTab('budget')}
+            >
+              用量与预算
+            </button>
+          </div>
+          {settingsTab === 'budget' ? (
+            <UsageBudget projectId={p.id} taskId={taskId} />
+          ) : (
+            <form
+              className="sidechat-settings-form"
+              onSubmit={async (e) => {
+                e.preventDefault()
+                const form = new FormData(e.currentTarget)
+                const next = await invoke('agent', {
+                  id: p.id,
+                  op: 'saveSettings',
+                  settings: {
+                    provider: form.get('provider'),
+                    baseUrl: form.get('baseUrl'),
+                    model: form.get('model'),
+                    effort: form.get('effort'),
+                    temperature: Number(form.get('temperature')),
+                    maxTokens: Number(form.get('maxTokens')),
+                    timeoutMs: Number(form.get('timeoutMs')),
+                    stream: form.get('stream') === 'on',
+                  },
+                })
+                const key = String(form.get('key') || '')
+                if (key) await invoke('agent', { id: p.id, op: 'saveKey', provider: next.provider, key })
+                setSettings(await invoke('agent', { id: p.id, op: 'bootstrap' }).then((boot) => boot.settings))
+                setSettingsOpen(false)
               }}
             >
-              测试连接
-            </Button>
-          </div>
-        </form>
+              <Field label="Provider">
+                <select name="provider" defaultValue={settings.provider}>
+                  <option value="deepseek">DeepSeek 官方 API</option>
+                  <option value="openai">OpenAI-compatible</option>
+                  <option value="custom">自定义 Base URL</option>
+                  <option value="ollama">本地兼容服务</option>
+                  <option value="mock">本地模拟模型</option>
+                </select>
+              </Field>
+              <Field label="Base URL">
+                <input name="baseUrl" defaultValue={settings.baseUrl} />
+              </Field>
+              <Field label="Model ID">
+                <input name="model" defaultValue={settings.model} />
+              </Field>
+              <Field label="推理档位" hint="仅在模型支持 reasoning_effort 时指定。默认不传此参数。">
+                <select name="effort" defaultValue={settings.effort}>
+                  <option value="default">服务默认</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="xhigh">Extra High</option>
+                </select>
+              </Field>
+              <Field label="API Key" hint={settings.hasKey ? '已保存加密密钥，留空则保持不变。' : '密钥只写入系统加密存储。'}>
+                <input name="key" type="password" autoComplete="off" />
+              </Field>
+              <Field label="Temperature">
+                <input name="temperature" type="number" step="0.1" min="0" max="2" defaultValue={settings.temperature} />
+              </Field>
+              <Field label="Max Output Tokens">
+                <input name="maxTokens" type="number" min="16" defaultValue={settings.maxTokens} />
+              </Field>
+              <Field label="请求超时（毫秒）">
+                <input name="timeoutMs" type="number" min="1000" defaultValue={settings.timeoutMs} />
+              </Field>
+              <label className="sidechat-check">
+                <input name="stream" type="checkbox" defaultChecked={settings.stream} /> 流式输出
+              </label>
+              <div className="row wrap">
+                <Button type="submit">保存设置</Button>
+                <Button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const result = await invoke('agent', { id: p.id, op: 'testConnection' })
+                      setError('')
+                      window.alert(result.preview || '连接成功')
+                    } catch (e) {
+                      setError(e?.message || String(e))
+                    }
+                  }}
+                >
+                  测试连接
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
       )}
       <div
         className="sidechat-log"
@@ -492,6 +572,17 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
           </span>
           <ChevronDown size={14} className={checksOpen ? 'open' : ''} />
         </button>}
+        {!standalone && (
+          <button
+            type="button"
+            className="sidechat-status"
+            title="发起只读执行计划并跳转到实验方案页确认"
+            onClick={startExecutionPlan}
+          >
+            <ClipboardList size={13} />
+            <span>{executionStudy ? '只读执行计划 · ' + executionStudy.title : '前往实验方案创建方案'}</span>
+          </button>
+        )}
         {checksOpen && !standalone && (
           <div className="sidechat-checks">
             <pre>{notes}</pre>
@@ -731,6 +822,7 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
                 <button
                   type="button"
                   onClick={() => {
+                    setSettingsTab('model')
                     setSettingsOpen(true)
                     setPlusOpen(false)
                   }}
@@ -764,7 +856,14 @@ export function SideChat({ open, width, onClose, onWidth, focusToken, onNavigate
               </div>
             )}
           </div>
-          <button className="sidechat-model" title="当前模型" onClick={() => setSettingsOpen(true)}>
+          <button
+            className="sidechat-model"
+            title="当前模型"
+            onClick={() => {
+              setSettingsTab('model')
+              setSettingsOpen(true)
+            }}
+          >
             {settings ? settings.model : '选择模型'}
             <ChevronDown size={13} />
           </button>

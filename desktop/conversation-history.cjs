@@ -111,7 +111,8 @@ function fromLog(line) {
     !/^\s*(?:<environment_context>|<permissions instructions>|<skills_instructions>|# AGENTS\.md instructions)/.test(entry.text))
     .map((entry) => redact(entry.text)).join('\n').trim()
   if (!text) return null
-  return { role: item.role, content: text.slice(0, 32000), created: record.timestamp, phase: item.phase }
+  // 不在单条消息上静默截断；总量与条数上限由 transcript() 统一执行并标记 truncated。
+  return { role: item.role, content: text, created: record.timestamp, phase: item.phase }
 }
 
 async function transcript(home, file) {

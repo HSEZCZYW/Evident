@@ -1,0 +1,8 @@
+{
+  "name": "@evident/openmaus-vendored",
+  "private": true,
+  "version": "0.1.223",
+  "description": "Vendored open-source subset of OpenMausBot 0.1.223 (Apache-2.0), excluding enterprise/",
+  "type": "module",
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,4 @@
+.reply-body { display: grid; gap: 6px; min-width: 0; }
+.reply-fold-note { color: var(--muted, #667085); }
+.reply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.model-room-missing, .conversation-missing { color: var(--muted, #667085); font-size: 0.9em; }

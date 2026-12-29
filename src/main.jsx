@@ -36,14 +36,16 @@ import {
   ClipboardList,
   MessagesSquare,
   ChartColumn,
+  AlertTriangle,
 } from 'lucide-react'
 import { Context, useApp, Button, Field, Modal, Submit, Empty, invoke, date } from './ui'
-import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages } from './Workbench'
+import { WorkbenchBar, WorkbenchStatus, ProjectPane, OpenPages, workbenchExecutionOverview } from './Workbench'
 import { version } from '../package.json'
 import { ClaimEditor } from './Claims'
 import { Results, Import, Trace, RunInfo, Assistant } from './Results'
 import { SideChat } from './agent/SideChat'
 import { ModelRoom } from './ModelRoom'
+import { OpenMausRoom } from './OpenMausRoom'
 import { ConversationHistory } from './ConversationHistory'
 import general from '../desktop/chat-scope.json'
 import { Experiments, Launch, JobDetails } from './Experiments'
@@ -65,12 +67,20 @@ import './ide.css'
 import './jet.css'
 import './workbench.css'
 
+// Default chat room is the vendored OpenMausBot frontend + runtime. The old
+// ModelRoom stays in the codebase (and in the `modelRoom` IPC action) as the
+// rollback path; set localStorage.evidentChatRoom = 'legacy' or use the
+// button in OpenMausRoom to return to it.
+const chatRoom = (() => {
+  try { return localStorage.getItem('evidentChatRoom') === 'legacy' ? ModelRoom : OpenMausRoom } catch { return OpenMausRoom }
+})()
+
 const nav = [
   ['home', '工作台', LayoutDashboard, Home],
   ['library', '文献库', LibraryBig, Library],
   ['plans', '研究计划', ListChecks, PlanHub],
   ['mentor', '科研导师', GraduationCap, Mentor],
-  ['model-room', '多模型聊天室', MessagesSquare, ModelRoom],
+  ['model-room', chatRoom === ModelRoom ? '多模型聊天室（旧版）' : 'OpenMaus 聊天室', MessagesSquare, chatRoom],
   ['conversation-history', '会话记录', History, ConversationHistory],
   ['local-usage', '模型用量', ChartColumn, LocalUsage],
   ['tasks', '实验任务', FolderKanban, Tasks],
@@ -134,6 +144,7 @@ function Home() {
   const example = list.find((x) => x.example)
   const alerts = attention(p, runs, jobs)
   const brief = researchBrief(p, runs, jobs)
+  const executionOverview = workbenchExecutionOverview(p, jobs, runs)
   function followBrief() {
     if (brief.action === 'example') {
       if (example) choose(example.id).then(() => go('results'))
@@ -207,6 +218,34 @@ function Home() {
               ))}
             </ol>
           )}
+        </section>
+        <section className={'exec-home' + (executionOverview.blocked ? ' blocked' : '')} aria-label="执行状态与下一步">
+          <div className="between wrap">
+            <div className="row wrap">
+              {executionOverview.blocked ? <AlertTriangle size={16} /> : <ClipboardList size={16} />}
+              <h3>执行状态与下一步</h3>
+              {executionOverview.blocked
+                ? <span className="exec-badge bad">{executionOverview.blockedTasks.length} 项受阻</span>
+                : executionOverview.activeCount
+                  ? <span className="exec-badge warn">{executionOverview.activeCount} 项在途</span>
+                  : <span className="exec-badge ok">可生成只读计划</span>}
+            </div>
+            <Button tone="bare" onClick={() => go('study')}>前往实验方案与执行</Button>
+          </div>
+          {executionOverview.blocked ? (
+            <ul>
+              {executionOverview.blockedTasks.slice(0, 5).map((item) => (
+                <li key={item.id}>
+                  <button className="link" onClick={() => { focusTask(item.taskId); go('study') }}>
+                    {item.title || item.taskTitle || '实验任务'}
+                  </button>
+                  {' · '}{item.reason}
+                  <small> — 下一步：{item.next}</small>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="exec-home-next">下一步：{executionOverview.nextStep}</p>
         </section>
         <ol className="research-path" aria-label="研究路径">
           {[

@@ -26,6 +26,7 @@ import {
   date,
 } from './ui'
 import { Plans } from './Research'
+import { Continuity } from './Continuity'
 import { taskStatus, TASK_STATUSES } from '../desktop/domain.mjs'
 const io = (id, op, data = {}) => invoke('workspace', { id, op, ...data })
 const flow = (id, op, data = {}) => invoke('flow', { id, op, ...data })
@@ -563,6 +564,7 @@ function TaskDetail({ task, summary, offline: offlineProp, error, reload }) {
           关联待办 · {plan.title}
         </button>
       )}
+      <Continuity taskId={task.id} embedded />
       {error && <div className="error">{error}</div>}
       {actionError && <div className="error">{actionError}</div>}
       {remote && (

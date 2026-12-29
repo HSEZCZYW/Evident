@@ -39,8 +39,13 @@ function windowsKey(operation, input) {
 function redact(text) {
   return String(text || '')
     .replace(/\bsk-[\w-]{8,}/gi, '[redacted]')
-    .replace(/Bearer\s+\S+/gi, '[redacted]')
-    .replace(/(api[_-]?key|authorization|secret)\s*[:=]\s*\S+/gi, '$1=[redacted]')
+    .replace(/\bBearer\s+\S+/gi, '[redacted]')
+    .replace(
+      /\b(api[_-]?key|authorization|secret|token|access[_-]?token|refresh[_-]?token|password|passwd|credential|credentials|client[_-]?secret)(["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      '$1$2[redacted]',
+    )
+    .replace(/\b(ghp_[A-Za-z0-9]{10,}|gho_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,})\b/g, '[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted]')
 }
 
 function keyFile(userData, provider) {

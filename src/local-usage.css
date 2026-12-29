@@ -128,3 +128,17 @@
 .usage-status {
   padding: 28px 16px;
 }
+.usage-account {
+  border-color: #3d5a86;
+}
+.usage-account-empty {
+  padding: 8px 0 2px;
+}
+.usage-account-empty b {
+  display: block;
+  margin-bottom: 6px;
+}
+.usage-account-empty p {
+  color: var(--secondary);
+  font-size: 12px;
+}

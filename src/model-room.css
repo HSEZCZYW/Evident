@@ -238,6 +238,122 @@
   padding-top: 12px;
 }
 
+.model-room-controls input[type='number'] {
+  width: 96px;
+  padding: 7px 9px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--input);
+}
+
+.model-room-policy {
+  font-size: 12px;
+  color: var(--dim);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+
+.model-room-policy summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.model-room-policy p {
+  margin: 6px 0 0;
+}
+
+.model-room-policy ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+
+.model-room-models li + li,
+.model-room-rules li + li {
+  margin-top: 3px;
+}
+
+.model-room-state {
+  padding: 1px 7px;
+  border: 1px solid var(--edge);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.model-room-state-blocked,
+.model-room-state-failed {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.model-room-state-approved {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.model-room-state-executing,
+.model-room-state-verifying {
+  border-color: var(--accent);
+}
+
+.model-room-selection,
+.model-room-selection-hint,
+.model-room-deadline {
+  color: var(--dim);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.model-room-selection {
+  display: block;
+  margin-top: 6px;
+}
+
+.model-room-running-wrap {
+  display: grid;
+  gap: 6px;
+}
+
+.model-room-progress {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--soft);
+  overflow: hidden;
+}
+
+.model-room-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.model-room-dispatch {
+  font-size: 12px;
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+
+.model-room-recovery {
+  font-size: 12px;
+  color: var(--dim);
+  border-left: 2px solid var(--edge);
+  padding-left: 9px;
+  overflow-wrap: anywhere;
+}
+
+.model-room-recovery summary {
+  cursor: pointer;
+}
+
+.model-room-recovery small {
+  display: block;
+  margin-top: 3px;
+}
+
 @container workspace (max-width: 600px) {
   .model-room-user,
   .model-room-reply {

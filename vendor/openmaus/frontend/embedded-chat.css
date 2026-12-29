@@ -1,0 +1,52 @@
+/*
+ * Adapted from OpenMausBot 0.1.223 examples/embedded-chat/index.html
+ * (commit 1aa6f5fc2855e8fad4aafe66b96208a261b2a83d), Apache-2.0.
+ * See ../LICENSE. Changes: selectors scoped under .openmaus-native so the
+ * stylesheet can be mounted inside Evident, plus cancel-control styling.
+ */
+.openmaus-native {
+  color-scheme: light dark;
+  --page: #f4f5f7; --card: #fff; --text: #1c2024; --quiet: #5b6470; --line: #e1e4e9; --edge: #c9ced6; --reply: #eef0f3;
+  --main: #1d4ed8; --focus: #1d4ed8; --notice: #fff3cd; --notice-text: #5c4400; --problem: #fdecec; --problem-text: #8c1d18;
+  background: var(--page); color: var(--text); font: 15px/1.5 system-ui, sans-serif;
+  min-height: 100%; display: flex; flex-direction: column; border-radius: 10px; overflow: hidden;
+}
+@media (prefers-color-scheme: dark) {
+  .openmaus-native {
+    --page: #101214; --card: #1a1d21; --text: #e8eaed; --quiet: #a0a7b1; --line: #2b3036; --edge: #454c55; --reply: #282d33;
+    --main: #2958d9; --focus: #8ab0ff; --notice: #3a2f0b; --notice-text: #f4dc94; --problem: #45211f; --problem-text: #ffb9b3;
+  }
+}
+.openmaus-native * { box-sizing: border-box; }
+.openmaus-native [hidden] { display: none !important; }
+.openmaus-native button, .openmaus-native select, .openmaus-native textarea { font: inherit; color: inherit; }
+.openmaus-native button { cursor: pointer; border: 1px solid var(--edge); border-radius: 8px; background: var(--card); padding: 7px 14px; }
+.openmaus-native button.main { background: var(--main); border-color: var(--main); color: #fff; }
+.openmaus-native button[aria-disabled="true"] { opacity: .5; cursor: default; }
+.openmaus-native a { color: var(--focus); }
+.openmaus-native :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.openmaus-native #omb-stand-in { margin: 0; padding: 8px 20px; background: var(--notice); color: var(--notice-text); font-size: 13px; }
+.openmaus-native header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+.openmaus-native header strong { margin-right: auto; }
+.openmaus-native .omb-badge { border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; font-size: 12px; color: var(--quiet); }
+.openmaus-native main { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 20px; width: 100%; max-width: 1040px; margin: 0 auto; padding: 20px; }
+.openmaus-native aside, .openmaus-native #omb-chat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.openmaus-native aside { padding: 18px; align-self: start; }
+.openmaus-native aside ul { margin: 14px 0 0; padding-left: 18px; }
+.openmaus-native aside select { width: 100%; padding: 7px; border: 1px solid var(--edge); border-radius: 8px; background: var(--card); }
+.openmaus-native #omb-chat { display: flex; flex-direction: column; height: calc(100dvh - 250px); min-height: 380px; }
+.openmaus-native #omb-turns { flex: 1; overflow-y: auto; padding: 18px; }
+.openmaus-native #omb-turns p { margin: 0 0 12px; width: fit-content; max-width: 85%; padding: 9px 13px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.openmaus-native #omb-turns .question { margin-left: auto; background: var(--main); color: #fff; }
+.openmaus-native #omb-turns .reply { background: var(--reply); }
+.openmaus-native #omb-turns .note { padding: 0; color: var(--quiet); }
+.openmaus-native #omb-turns .problem { background: var(--problem); color: var(--problem-text); }
+.openmaus-native #omb-turns .problem button { display: block; margin-top: 8px; }
+.openmaus-native #omb-turns .fresh { max-width: none; width: 100%; padding: 0; text-align: center; color: var(--quiet); font-size: 13px; }
+.openmaus-native form { display: flex; gap: 10px; align-items: flex-end; padding: 14px; border-top: 1px solid var(--line); }
+.openmaus-native textarea { flex: 1; resize: none; padding: 9px 12px; border: 1px solid var(--edge); border-radius: 8px; background: var(--card); }
+.openmaus-native ::placeholder { color: var(--quiet); opacity: 1; }
+@media (max-width: 720px) {
+  .openmaus-native main { grid-template-columns: 1fr; align-content: start; padding: 12px; }
+  .openmaus-native #omb-chat { height: calc(100dvh - 390px); min-height: 320px; }
+}

@@ -1,0 +1,43 @@
+.inner:has(> .openmaus-room), .openmaus-room {
+  height: 100%;
+}
+.openmaus-room {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.openmaus-room-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 2px 0;
+}
+.openmaus-room-bar h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+.openmaus-room-bar p {
+  margin: 0;
+  color: var(--muted, #8b949e);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.openmaus-rollback {
+  flex: none;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line, #3a3f45);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 12px;
+}
+.openmaus-room-mount {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  color: var(--muted);
+}

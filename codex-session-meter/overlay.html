@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'">
+  <title>Codex 浮动状态条</title>
+  <link rel="stylesheet" href="overlay.css">
+  <script defer src="overlay.js"></script>
+</head>
+<body>
+  <div id="strip" aria-label="Codex 会话实时统计" hidden>
+    <span class="metric tokens" data-metric="0"><span class="metric-label"><i aria-hidden="true"></i>Token</span><span id="tokens" class="metric-value">—</span></span>
+    <span class="metric cache" data-metric="1"><span class="metric-label"><i aria-hidden="true"></i>缓存</span><span id="cache" class="metric-value">—</span></span>
+    <span class="metric time" data-metric="2"><span class="metric-label"><i aria-hidden="true"></i>耗时</span><span id="time" class="metric-value">—</span></span>
+    <span class="metric context" data-metric="3"><span class="metric-label"><i aria-hidden="true"></i>上下文</span><span id="context" class="metric-value">—</span></span>
+  </div>
+  <section id="detail" hidden>
+    <header><h1 id="detail-title"></h1><span id="detail-meta"></span></header>
+    <dl id="rows"></dl>
+  </section>
+</body>
+</html>

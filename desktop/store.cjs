@@ -150,6 +150,7 @@ function validateProject(p) {
     throw Error('表格格式无效')
   require('./mentor.mjs').validateMentor(p.mentor)
   require('./study.mjs').validateStudies(p.studies)
+  require('./continuity.mjs').validateContinuity(p.continuity)
 }
 
 function jobOwnerIsLive(job) {
@@ -164,6 +165,7 @@ function jobOwnerIsLive(job) {
 
 class Store {
   constructor(path, { initialize = true, recoverJobs = true } = {}) {
+    this.path = path
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA busy_timeout=5000')
     try {
@@ -249,6 +251,9 @@ class Store {
         break
       case 'study':
         p.studies = require('./study.mjs').studyAction(p, value, record)
+        break
+      case 'continuity':
+        p.continuity = require('./continuity.mjs').applyContinuityAction(p, value, record, this.jobs(id))
         break
       case 'name':
       case 'directions':

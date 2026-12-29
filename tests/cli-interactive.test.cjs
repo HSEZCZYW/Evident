@@ -154,7 +154,10 @@ test('CLI chat persists a proposed write and applies only the explicitly confirm
 })
 
 test('two background jobs reach the same room connection together and one can be stopped independently', async (t) => {
-  const { run, db, project } = await setup(t, 'Room')
+  const { run, db, project, env } = await setup(t, 'Room')
+  // This test covers the retained legacy room backend; the default room
+  // backend is OpenMaus (tests/openmaus-room.test.cjs).
+  env.EVIDENT_CHAT_BACKEND = 'legacy'
   const requests = new Map()
   const url = await serverFor(t, (body, response, request) => {
     assert.equal(request.headers.authorization, 'Bearer synthetic-room-key')
@@ -223,7 +226,8 @@ test('standalone conversations retain per-turn identity, use no project tools, a
 })
 
 test('standalone background room tasks persist separately and keep their original connection profile', async (t) => {
-  const { run } = await setup(t, 'Room scope')
+  const { run, env } = await setup(t, 'Room scope')
+  env.EVIDENT_CHAT_BACKEND = 'legacy'
   const url = await serverFor(t, (_body, response) => answer(response, { content: 'Hello' }))
   const connect = ['room','connect','--no-project','--base-url',url,'--apply']
   const { connections: [connection] } = await run([...connect,'--name','Foo','--model','foo'], { key: 'synthetic-room-key' })

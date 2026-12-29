@@ -2,6 +2,7 @@ const { app, safeStorage, net, dialog } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const { renderPlot } = require('./plot-worker.cjs')
+const budgetIpc = require('./budget-ipc.cjs')
 const keyFile = () => path.join(app.getPath('userData'), 'provider.bin')
 function agentSecrets() {
   return require('./agent/secrets.cjs')
@@ -26,7 +27,7 @@ async function clearKey() {
   await agentSecrets().clearKey(app.getPath('userData'), 'deepseek')
   return { cleared: true }
 }
-async function advise({ config, columns, instruction, image }) {
+async function advise({ config, columns, instruction, image }, options = {}) {
   const prompt =
     '你负责科研图表。仅返回修改字段组成的 JSON 对象，不返回代码。现有配置 ' +
     JSON.stringify(config) +
@@ -40,20 +41,36 @@ async function advise({ config, columns, instruction, image }) {
         { type: 'image_url', image_url: { url: image } },
       ]
     : prompt
-  const res = await net.fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + (await secret()), 'Content-Type': 'application/json' },
-    signal: AbortSignal.timeout(45000),
-    body: JSON.stringify({
-      model: 'deepseek-flash',
-      thinking: { type: 'disabled' },
-      response_format: { type: 'json_object' },
-      max_tokens: 900,
-      messages: [{ role: 'user', content }],
-    }),
-  })
-  if (!res.ok) throw Error('DeepSeek 请求失败 ' + res.status + (image ? '，可移除参考图后重试' : ''))
-  const changes = JSON.parse((await res.json()).choices[0].message.content)
+  const messages = [{ role: 'user', content }]
+  const perform = async () => {
+    const res = await net.fetch('https://api.deepseek.com/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + (await secret()), 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(45000),
+      body: JSON.stringify({
+        model: 'deepseek-flash',
+        thinking: { type: 'disabled' },
+        response_format: { type: 'json_object' },
+        max_tokens: 900,
+        messages,
+      }),
+    })
+    if (!res.ok) throw Error('DeepSeek 请求失败 ' + res.status + (image ? '，可移除参考图后重试' : ''))
+    return res.json()
+  }
+  const payload = options.db
+    ? await budgetIpc.metered(options.db, {
+        projectId: options.projectId || '',
+        taskId: options.taskId || '',
+        stage: 'plot',
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        messages,
+        promptTokensUpperBound: Math.max(1, JSON.stringify(messages).length),
+        maxOutputTokens: 900,
+      }, perform, { answerOf: (json) => json?.choices?.[0]?.message?.content || '' })
+    : await perform()
+  const changes = JSON.parse(payload.choices[0].message.content)
   const next = { ...config }
   for (const [k, v] of Object.entries(changes)) {
     if (!Object.hasOwn(config, k)) continue

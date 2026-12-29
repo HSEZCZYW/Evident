@@ -1,7 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ClipboardList, Download, FolderOpen, Play, Plus, Trash2 } from 'lucide-react'
 import { Button, Empty, Field, Head, Select, invoke, useApp } from './ui'
 import { expandStudy, normalizeStudy, studyManifest, studyProgress, STUDY_KINDS, STUDY_STATES } from '../desktop/study.mjs'
+import { Continuity } from './Continuity'
+import { ExecutionPanel } from './ExecutionPanel'
+import { PLAN_INTENT_EVENT, peekPlanIntent } from './ExecutionPanel'
 import './study.css'
 
 const newDataset = () => ({ id: crypto.randomUUID(), name: '', seeds: '1, 2, 3' })
@@ -111,6 +114,44 @@ export function Study() {
   const rows = progress?.rows.filter((row) => statusFilter === 'all' || row.status === statusFilter) || []
   const eligible = (progress?.counts.missing || 0) + (retry ? progress?.counts.failed || 0 : 0)
 
+  useEffect(() => {
+    const intent = peekPlanIntent()
+    const intended = intent && intent.projectId === p.id
+      ? studies.find((item) => item.id === intent.studyId)
+      : null
+    if (intended) {
+      setTaskFilter(intended.taskId || '')
+      setSelected(intended.id)
+    } else {
+      setTaskFilter(tasks.some((task) => task.id === taskId) ? taskId : '')
+      setSelected('')
+    }
+    setStatusFilter('all')
+    setLimit(50)
+    setRetry(false)
+    setError('')
+  }, [taskId, p.id])
+
+  useEffect(() => {
+    function onIntent(event) {
+      const intent = event && event.detail
+      if (!intent || intent.projectId !== p.id) return
+      const target = studies.find((item) => item.id === intent.studyId)
+      if (!target) return
+      setTaskFilter(target.taskId || '')
+      setSelected(target.id)
+      setStatusFilter('all')
+      setLimit(50)
+      setRetry(false)
+      setError('')
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener(PLAN_INTENT_EVENT, onIntent)
+      return () => window.removeEventListener(PLAN_INTENT_EVENT, onIntent)
+    }
+    return undefined
+  }, [p.id, p.studies])
+
   async function run(action) {
     if (busy) return
     setBusy(true)
@@ -133,6 +174,10 @@ export function Study() {
         <Button onClick={() => { openTask(linked?.id || taskFilter, 'study'); open('assistant') }}>与研究助手设计</Button>
         <Button icon={Plus} tone="primary" disabled={!tasks.length || editing} onClick={() => setEditing(true)}>新建方案</Button>
       </Head>
+      <Continuity
+        taskId={taskFilter}
+        studyId={study && linked ? study.id : ''}
+      />
       {!editing && <div className="box">
         <Field label="筛选实验任务"><Select value={taskFilter}
           items={[['', '全部实验任务'], ...tasks.map((task) => [task.id, task.title])]}
@@ -176,6 +221,11 @@ export function Study() {
               onClick={() => { setStatusFilter(statusFilter === status ? 'all' : status); setLimit(50) }}>
               <small>{label}</small><strong>{progress.counts[status]}</strong></button>)}
         </div>
+        <ExecutionPanel
+          studyId={study.id}
+          taskId={linked?.id || study.taskId}
+          study={study}
+        />
         <section className="box stack">
           <h3>运行设置</h3>
           <p>{study.binding ? '脚本：' + study.binding.script : '尚未绑定执行脚本。先选择可信脚本并核对其参数接口。'}</p>

@@ -140,11 +140,22 @@ function usageFrom(json) {
   const promptTokens = tokenCount(raw.prompt_tokens ?? raw.promptTokens)
   const completionTokens = tokenCount(raw.completion_tokens ?? raw.completionTokens)
   const totalTokens = tokenCount(raw.total_tokens ?? raw.totalTokens)
+  const details = raw.prompt_tokens_details && typeof raw.prompt_tokens_details === 'object'
+    ? raw.prompt_tokens_details
+    : {}
+  const cacheReadTokens = tokenCount(
+    details.cached_tokens ?? raw.prompt_cache_hit_tokens ?? raw.cache_read_input_tokens ?? raw.cacheReadTokens,
+  )
+  const cacheWriteTokens = tokenCount(
+    details.cache_write_tokens ?? raw.cache_creation_input_tokens ?? raw.cache_write_tokens ?? raw.cacheWriteTokens,
+  )
   const usage = {}
   if (promptTokens !== null) usage.promptTokens = promptTokens
   if (completionTokens !== null) usage.completionTokens = completionTokens
   if (totalTokens !== null) usage.totalTokens = totalTokens
   else if (promptTokens !== null && completionTokens !== null) usage.totalTokens = promptTokens + completionTokens
+  if (cacheReadTokens !== null) usage.cacheReadTokens = cacheReadTokens
+  if (cacheWriteTokens !== null) usage.cacheWriteTokens = cacheWriteTokens
   if (!Object.keys(usage).length) return null
   return { ...usage, estimated: false }
 }
@@ -159,6 +170,23 @@ function estimateUsage(messages, answer) {
     totalTokens: promptTokens + completionTokens,
     estimated: true,
   }
+}
+
+// 流式取消或异常时保留已经发生的估算用量（不包含输出原文）。
+function partialUsage(messages, answer) {
+  const prompt = messages.map((item) => item.content || '').join('\n')
+  const promptTokens = Math.max(1, Math.ceil(prompt.length / 4))
+  const completionTokens = answer ? Math.ceil(String(answer).length / 4) : 0
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    estimated: true,
+  }
+}
+
+function cancelledError(messages, partial) {
+  return Object.assign(Error('已取消生成'), { cancelled: true, usage: partialUsage(messages, partial) })
 }
 
 async function readError(response) {
@@ -178,12 +206,12 @@ async function mockComplete({ messages, signal, onDelta, stream }) {
   const usage = { promptTokens: 12, completionTokens: 8, totalTokens: 20, estimated: false }
   if (lastTool && messages.lastIndexOf(lastTool) > messages.lastIndexOf(lastUser)) {
     const text = '已根据软件数据完成查询。'
-    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    if (signal.aborted) throw cancelledError(messages, '')
     return { text, usage, toolCalls: [] }
   }
   const toolCalls = mockToolCalls(asked)
   if (toolCalls.length) {
-    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    if (signal.aborted) throw cancelledError(messages, '')
     return { text: '', usage, toolCalls }
   }
   const text =
@@ -193,12 +221,12 @@ async function mockComplete({ messages, signal, onDelta, stream }) {
       ? '\n\n当前检查摘要：\n\n```checks.md\n还没有可分析的实验记录。\n```'
       : '')
   if (!stream) {
-    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    if (signal.aborted) throw cancelledError(messages, '')
     return { text, usage, toolCalls: [] }
   }
   let out = ''
   for (const piece of text.match(/[\s\S]{1,8}/g) || [text]) {
-    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
+    if (signal.aborted) throw cancelledError(messages, out)
     out += piece
     if (onDelta) onDelta(piece, out)
     await new Promise((resolve) => setTimeout(resolve, 8))
@@ -220,7 +248,14 @@ function mockToolCalls(asked) {
 
 async function complete({ requestId, settings, messages, apiKey, fetchImpl, signal, onDelta, tools, providerDefaults }) {
   const config = normalizeSettings(settings)
-  if (config.provider === 'mock') return mockComplete({ messages, signal, onDelta, stream: config.stream })
+  if (config.provider === 'mock') {
+    try {
+      return await mockComplete({ messages, signal, onDelta, stream: config.stream })
+    } catch (error) {
+      if (error && typeof error === 'object' && !Object.hasOwn(error, 'usage')) error.usage = partialUsage(messages, '')
+      throw error
+    }
+  }
   if (!apiKey && config.provider !== 'ollama') throw Error('请先保存该模型的 API Key')
   const fetchFn = fetchImpl || globalThis.fetch
   if (typeof fetchFn !== 'function') throw Error('当前环境无法发起模型请求')
@@ -237,56 +272,70 @@ async function complete({ requestId, settings, messages, apiKey, fetchImpl, sign
   }
   if (Array.isArray(tools) && tools.length) body.tools = tools
   if (config.effort !== 'default') body.reasoning_effort = config.effort
-  const response = await fetchFn(endpoint(config), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  })
-  if (!response.ok) throw Error(await readError(response))
-  if (!config.stream) {
-    const json = await response.json()
-    const text = deltaFrom(json) || (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || ''
-    return {
-      text: String(text || ''),
-      ...reportedProfile(json),
-      usage: usageFrom(json) || estimateUsage(messages, text),
-      toolCalls: toolCallsFrom(json),
-    }
-  }
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const text = await response.text()
-    return { text, usage: estimateUsage(messages, text), toolCalls: [] }
-  }
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let rest = ''
   let text = ''
   let usage = null
-  const toolAcc = []
-  const profile = {}
-  while (true) {
-    if (signal.aborted) throw Object.assign(Error('已取消生成'), { cancelled: true })
-    const { done, value } = await reader.read()
-    const parsed = parseSseChunk(rest + decoder.decode(value, { stream: !done }) + (done ? '\n' : ''))
-    rest = parsed.rest
-    for (const event of parsed.events) {
-      if (event.done) continue
-      if (event.error) throw Error(event.error)
-      Object.assign(profile, reportedProfile(event.json))
-      const piece = deltaFrom(event.json)
-      const nextUsage = usageFrom(event.json)
-      const choice = event.json && event.json.choices && event.json.choices[0]
-      if (choice && choice.delta && choice.delta.tool_calls) mergeToolDelta(toolAcc, choice.delta.tool_calls)
-      if (nextUsage) usage = nextUsage
-      if (piece) {
-        text += piece
-        if (onDelta) onDelta(piece, text, profile)
+  let streamingStarted = false
+  try {
+    const response = await fetchFn(endpoint(config), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    })
+    if (!response.ok) throw Error(await readError(response))
+    if (!config.stream) {
+      const json = await response.json()
+      const fullText = deltaFrom(json) || (json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || ''
+      return {
+        text: String(fullText || ''),
+        ...reportedProfile(json),
+        usage: usageFrom(json) || estimateUsage(messages, fullText),
+        toolCalls: toolCallsFrom(json),
       }
     }
-    if (done) break
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      const bodyText = await response.text()
+      return { text: bodyText, usage: estimateUsage(messages, bodyText), toolCalls: [] }
+    }
+    streamingStarted = true
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let rest = ''
+    const toolAcc = []
+    const profile = {}
+    while (true) {
+      if (signal.aborted) {
+        try {
+          await reader.cancel()
+        } catch {}
+        throw Object.assign(Error('已取消生成'), { cancelled: true })
+      }
+      const { done, value } = await reader.read()
+      const parsed = parseSseChunk(rest + decoder.decode(value, { stream: !done }) + (done ? '\n' : ''))
+      rest = parsed.rest
+      for (const event of parsed.events) {
+        if (event.done) continue
+        if (event.error) throw Error(event.error)
+        Object.assign(profile, reportedProfile(event.json))
+        const piece = deltaFrom(event.json)
+        const nextUsage = usageFrom(event.json)
+        const choice = event.json && event.json.choices && event.json.choices[0]
+        if (choice && choice.delta && choice.delta.tool_calls) mergeToolDelta(toolAcc, choice.delta.tool_calls)
+        if (nextUsage) usage = nextUsage
+        if (piece) {
+          text += piece
+          if (onDelta) onDelta(piece, text, profile)
+        }
+      }
+      if (done) break
+    }
+    return { text, ...profile, usage: usage || estimateUsage(messages, text), toolCalls: finishedToolCalls(toolAcc) }
+  } catch (error) {
+    if (error && typeof error === 'object' && !Object.hasOwn(error, 'usage') && streamingStarted) {
+      error.usage = usage || partialUsage(messages, text)
+    }
+    throw error
   }
-  return { text, ...profile, usage: usage || estimateUsage(messages, text), toolCalls: finishedToolCalls(toolAcc) }
 }
 
 function startRequest(requestId) {

@@ -9,6 +9,10 @@ const secrets = require('./agent/secrets.cjs')
 const { parseOutput } = require('./dsh-chat.cjs')
 
 const windows = process.platform === 'win32'
+// DSH long replies can carry 200,000 Chinese characters (Python ensure_ascii=False).
+// Keep this cap scoped to the DSH child process; other providers keep the default.
+const DSH_STDOUT_LIMIT = 8_000_000
+const DEFAULT_STDOUT_LIMIT = 4_000_000
 const reviewSchema = {
   type: 'object',
   properties: {
@@ -88,7 +92,7 @@ function terminate(child) {
   })
 }
 
-function run(file, args, { cwd, env, signal, input, timeout, name }) {
+function run(file, args, { cwd, env, signal, input, timeout, name, maxOutput = DEFAULT_STDOUT_LIMIT }) {
   signal.throwIfAborted()
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
@@ -114,7 +118,7 @@ function run(file, args, { cwd, env, signal, input, timeout, name }) {
     child.stdout.on('data', (chunk) => {
       if (stopped) return
       stdout += chunk
-      if (stdout.length > 4_000_000) stop(Error(name + ' 输出超过限制'))
+      if (stdout.length > maxOutput) stop(Error(name + ' 输出超过限制'))
     })
     child.stderr.on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-8000)
@@ -146,6 +150,72 @@ function jsonLines(stdout) {
     .filter((event) => event && typeof event === 'object')
 }
 
+const grokUsageFields = {
+  promptTokens: ['inputTokens', 'promptTokens', 'prompt_tokens', 'input_tokens'],
+  completionTokens: ['outputTokens', 'completionTokens', 'completion_tokens', 'output_tokens'],
+  cacheReadTokens: ['cacheReadTokens', 'cache_read_input_tokens', 'cacheReadInputTokens'],
+  cacheCreationTokens: ['cacheCreationTokens', 'cache_creation_input_tokens', 'cacheCreationInputTokens'],
+}
+const grokTotalFields = ['totalTokens', 'total_tokens']
+
+function finiteCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+function pickCount(entry, keys) {
+  for (const key of keys) if (finiteCount(entry[key])) return entry[key]
+  return null
+}
+
+function grokUsage(modelUsage) {
+  if (!modelUsage || typeof modelUsage !== 'object' || Array.isArray(modelUsage)) return undefined
+  const sums = {}
+  let total = null
+  for (const entry of Object.values(modelUsage)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    for (const [field, keys] of Object.entries(grokUsageFields)) {
+      const value = pickCount(entry, keys)
+      if (value !== null) sums[field] = (sums[field] ?? 0) + value
+    }
+    const entryTotal = pickCount(entry, grokTotalFields)
+    if (entryTotal !== null) total = (total ?? 0) + entryTotal
+  }
+  const usage = {}
+  for (const field of Object.keys(grokUsageFields)) {
+    if (sums[field] !== undefined) usage[field] = sums[field]
+  }
+  if (usage.promptTokens !== undefined && usage.completionTokens !== undefined) {
+    usage.totalTokens = usage.promptTokens + usage.completionTokens
+  } else if (total !== null) {
+    usage.totalTokens = total
+  }
+  if (!Object.keys(usage).length) return undefined
+  usage.estimated = false
+  return usage
+}
+
+function grokFailure(output) {
+  let detail = ''
+  if (typeof output?.error === 'string' && output.error.trim()) detail = output.error
+  else if (typeof output?.message === 'string' && output.message.trim()) detail = output.message
+  detail = detail.replace(/\s*[\r\n]+\s*/g, ' ').trim().slice(0, 200)
+  return Error('Grok 执行失败' + (detail ? '\n' + detail : ''))
+}
+
+function isDirectory(directory) {
+  if (typeof directory !== 'string' || !directory) return false
+  try {
+    return fs.statSync(directory).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function jobTimeoutMs(job, fallback) {
+  const value = Number(job?.timeoutMs)
+  return Number.isFinite(value) && value >= 1 ? value : fallback
+}
+
 function dshResult({ code, stdout }) {
   const last = jsonLines(stdout).at(-1)
   if (code || !last?.runner_completed || last.exit_code !== 0 || last.reason !== 'completed') {
@@ -159,6 +229,7 @@ function dshResult({ code, stdout }) {
     ...gateway.reportedProfile(last),
     session: parsed.session,
     truncated: parsed.truncated,
+    ...(parsed.truncation ? { truncation: parsed.truncation } : {}),
     toolErrors: last.tool_errors || 0,
   }
 }
@@ -221,7 +292,7 @@ function promptFor(job) {
         job.reference,
     )
   }
-  if (job.target === 'grok' && job.write) {
+  if (job.target === 'grok' && job.write === true) {
     parts.push('本次已授权你修改选定工作目录中的文件。不要改目录外的文件，不要运行命令。')
   }
   if (job.target === 'grok' && job.commandDsh) {
@@ -255,10 +326,12 @@ function reviewPrompt(job, effort) {
   ].join('\n\n')
 }
 
-function createProviders({ userData, fetchImpl, runGrok = run }) {
-  async function codex(file, input, cwd, signal, { effort, model, schema }) {
-    const env = environment(['CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL'])
-    const login = await run(file, ['login', 'status'], { cwd, env, signal, timeout: 12000, name: 'Codex' })
+function createProviders({ userData, fetchImpl, runGrok = run, runDsh = run }) {
+  async function codex(file, input, cwd, signal, { effort, model, schema, timeoutMs = 5 * 60_000 }) {
+    const env = environment(['CODEX_API_KEY', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'EVIDENT_DSH_LONG_REPLY'])
+    const login = await run(file, ['login', 'status'], {
+      cwd, env, signal, timeout: Math.min(12000, timeoutMs), name: 'Codex',
+    })
     if (login.code || !/logged in using chatgpt/i.test(login.stdout + login.stderr)) {
       throw Error('请先使用 ChatGPT 账号登录本机 Codex CLI')
     }
@@ -282,7 +355,7 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
       env,
       signal,
       input,
-      timeout: 5 * 60_000,
+      timeout: timeoutMs,
       name: 'Codex',
     })
     return codexResult(result)
@@ -302,23 +375,30 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
     async dispatch(job, { signal, connection, grokPath }) {
       if (connection) {
         const apiKey = await secrets.readKey(userData, connection.id)
+        const timeoutMs = jobTimeoutMs(job, 90_000)
         const result = await gateway
           .complete({
             settings: { ...connection, provider: 'custom', stream: false },
             messages: [{ role: 'user', content: promptFor(job) }],
             apiKey,
             providerDefaults: true,
-            signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)]),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
             fetchImpl: async (url, options) => {
               try {
                 return await (fetchImpl || fetch)(url, { ...options, redirect: 'error' })
-              } catch {
+              } catch (error) {
+                if (options?.signal?.aborted || error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+                  throw error
+                }
                 throw Error('模型 API 请求失败，请检查地址、网络和服务状态')
               }
             },
           })
           .catch((error) => {
-            throw Error(apiKey ? String(error.message).split(apiKey).join('[redacted]') : error.message)
+            const wrapped = Error(apiKey ? String(error.message).split(apiKey).join('[redacted]') : error.message)
+            if (error?.name) wrapped.name = error.name
+            if (error?.code) wrapped.code = error.code
+            throw wrapped
           })
         if (!result.text.trim()) throw Error('模型没有返回文本')
         const usage = result.usage
@@ -339,20 +419,34 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
           const args = ['-X', 'utf8', bins.script, 'run', '--cwd', cwd]
           if (job.write) args.push('--write')
           return dshResult(
-            await run(bins.python, args, {
+            await runDsh(bins.python, args, {
               cwd,
+              env: { ...environment([]), EVIDENT_DSH_LONG_REPLY: '1' },
               signal,
               input: promptFor(job),
-              timeout: 20 * 60_000,
+              timeout: jobTimeoutMs(job, 20 * 60_000),
               name: 'DSH',
+              maxOutput: DSH_STDOUT_LIMIT,
             }),
           )
         }
         if (job.target === 'codex' || job.target === 'codex-design') {
           if (!bins.codex) throw Error('未找到本机 Codex CLI')
-          return await codex(bins.codex, promptFor(job), cwd, signal, job.meta)
+          return await codex(bins.codex, promptFor(job), cwd, signal, {
+            ...(job.meta || {}),
+            timeoutMs: jobTimeoutMs(job, 5 * 60_000),
+          })
         }
         if (job.target !== 'grok' || !bins.grok.file) throw Error(bins.grok.message)
+        const write = job.write === true
+        let grokCwd = cwd
+        const permission = write ? 'acceptEdits' : 'dontAsk'
+        const tools = write ? 'read_file,grep,list_dir,write,search_replace' : 'read_file,grep,list_dir'
+        const allow = write ? ['--allow', 'Write'] : []
+        if (write) {
+          if (!isDirectory(job.directory)) throw Error('授权 Grok 写入前请选择工作目录')
+          grokCwd = job.directory
+        }
         const prompt = path.join(temp, 'prompt.txt')
         fs.writeFileSync(prompt, promptFor(job), { mode: 0o600 })
         const result = await runGrok(
@@ -367,19 +461,23 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
             '--no-subagents',
             '--disable-web-search',
             '--permission-mode',
-            'dontAsk',
+            permission,
+            ...allow,
             '--tools',
-            job.write ? 'read_file,grep,list_dir,write,search_replace' : 'read_file,grep,list_dir',
+            tools,
             '--disallowed-tools',
             'list_mcp_resources,read_mcp_resource,call_mcp_tool',
             '--max-turns',
-            job.write || job.commandDsh ? '8' : '4',
+            write || job.commandDsh ? '8' : '4',
           ],
           {
-            cwd,
+            cwd: grokCwd,
             signal,
-            env: environment(['XAI_API_KEY', 'GROK_API_KEY', 'EVIDENT_MODEL_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY']),
-            timeout: 5 * 60_000,
+            env: environment([
+              'XAI_API_KEY', 'GROK_API_KEY', 'EVIDENT_MODEL_API_KEY', 'OPENAI_API_KEY', 'CODEX_API_KEY',
+              'EVIDENT_DSH_LONG_REPLY',
+            ]),
+            timeout: jobTimeoutMs(job, 5 * 60_000),
             name: 'Grok',
           },
         )
@@ -387,13 +485,15 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
         try {
           output = JSON.parse(result.stdout)
         } catch {}
-        if (result.code || output?.isError || typeof output?.text !== 'string' || !output.text.trim()) {
+        if (output?.is_error === true || output?.isError === true) throw grokFailure(output)
+        if (result.code !== 0 || typeof output?.text !== 'string' || !output.text.trim()) {
           throw Error('Grok Build 未返回可用答复，请先在官方 CLI 登录并检查订阅额度')
         }
         const models = Object.keys(output.modelUsage || {})
         const profile = gateway.reportedProfile(output)
         if (!profile.reportedModel && models.length === 1) Object.assign(profile, gateway.reportedProfile({ model: models[0] }))
-        return { text: output.text, ...profile, session: output.sessionId }
+        const usage = grokUsage(output.modelUsage)
+        return { text: output.text, ...profile, session: output.sessionId, ...(usage ? { usage } : {}) }
       } finally {
         fs.rmSync(temp, { recursive: true, force: true, maxRetries: 2 })
       }
@@ -408,6 +508,7 @@ function createProviders({ userData, fetchImpl, runGrok = run }) {
         const result = await codex(file, reviewPrompt(job, effort), job.directory || temp, signal, {
           effort,
           schema,
+          timeoutMs: jobTimeoutMs(job, 5 * 60_000),
         })
         return { ...parseReview(result.text), session: result.session, reportedModel: result.reportedModel, reportedEffort: result.reportedEffort }
       } finally {

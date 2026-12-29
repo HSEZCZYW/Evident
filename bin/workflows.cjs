@@ -310,6 +310,118 @@ module.exports = ({ CliError, requireOption, resolveProject }) => {
     mentorChange(ctx, { op: 'remove', id: required(ctx.opts, 'id') }))
 
   const studyOf = (project, id) => find(items(project, 'studies'), id, '实验方案')
+  const RULE_ACTIONS = ['all', 'resume', 'handoff', 'report']
+  const RULE_KINDS = ['note', 'block']
+  const limited = (value, max, flag) => {
+    if (value.length > max) throw usageError('--' + flag + ' 不能超过 ' + max + ' 个字符')
+    return value
+  }
+  const sameTaskStudy = (project, taskId, studyId) => {
+    taskOf(project, taskId)
+    const study = studyOf(project, studyId)
+    if (study.taskId !== taskId) throw usageError('--study 必须属于 --task 指定的实验任务')
+    return study
+  }
+
+  add('memory list', { task: 'ID', action: 'all|resume|handoff|report' }, '列出项目记忆规则与检查点，可按任务和动作查看适用规则。', ({ project, opts }) => {
+    const continuity = require('../desktop/continuity.mjs')
+    const state = continuity.continuityState(project)
+    const data = { project: ref(project), rules: state.rules, checkpoints: state.checkpoints }
+    if (opts.task !== undefined || opts.action !== undefined) {
+      const taskId = opts.task === undefined ? '' : String(opts.task).trim()
+      if (taskId) taskOf(project, taskId)
+      const action = opts.action === undefined ? 'resume' : String(opts.action).trim()
+      if (!RULE_ACTIONS.includes(action)) throw usageError('--action 必须是 all、resume、handoff 或 report')
+      data.active = { taskId, action, rules: continuity.activeRules(project, taskId, action) }
+    }
+    const lines = ['项目记忆：规则 ' + data.rules.length + ' 条，检查点 ' + data.checkpoints.length + ' 个']
+    for (const rule of data.rules) {
+      lines.push('- [' + rule.action + ' · ' + rule.kind + '] ' + rule.text + ' · ' +
+        (rule.taskId ? '任务 ' + rule.taskId : '全项目') + ' · ' + rule.id + ' · ' + rule.at)
+    }
+    for (const checkpoint of data.checkpoints) {
+      lines.push('- 检查点：任务 ' + checkpoint.taskId + ' / 方案 ' + checkpoint.studyId +
+        ' · 目标 ' + checkpoint.goal + ' · 下一步 ' + checkpoint.next +
+        (checkpoint.reason ? ' · 原因 ' + checkpoint.reason : '') + ' · ' + checkpoint.id + ' · ' + checkpoint.at)
+    }
+    if (data.active) {
+      lines.push('', '适用规则（任务 ' + (data.active.taskId || '全项目') + ' / 动作 ' + data.active.action + '）：' + data.active.rules.length + ' 条')
+      for (const rule of data.active.rules) lines.push('- [' + rule.action + ' · ' + rule.kind + '] ' + rule.text + ' · ' + rule.id)
+    }
+    return output(data, lines.join('\n'))
+  })
+  write('memory add', { text: '!文本', task: 'ID', action: '!all|resume|handoff|report', kind: '!note|block' }, '添加项目级或任务级记忆规则；写入需预览后再加 --apply。', (ctx) => {
+    const text = limited(required(ctx.opts, 'text'), 500, 'text')
+    const action = required(ctx.opts, 'action')
+    const kind = required(ctx.opts, 'kind')
+    if (!RULE_ACTIONS.includes(action)) throw usageError('--action 必须是 all、resume、handoff 或 report')
+    if (!RULE_KINDS.includes(kind)) throw usageError('--kind 必须是 note 或 block')
+    const taskId = ctx.opts.task === undefined ? '' : String(ctx.opts.task).trim()
+    return change(ctx, 'continuity', (project) => {
+      if (taskId) taskOf(project, taskId)
+      const continuity = require('../desktop/continuity.mjs')
+      const value = { op: 'addRule', taskId, text, action, kind }
+      const next = continuity.applyContinuityAction(project, value, record)
+      return {
+        value, data: { action: value, rule: next.rules[0] },
+        select: (saved) => ({ rule: continuity.continuityState(saved).rules[0] }),
+      }
+    })
+  })
+  write('memory remove', { id: '!ID' }, '删除记忆规则。', (ctx) => {
+    const id = required(ctx.opts, 'id')
+    return change(ctx, 'continuity', (project) => {
+      const continuity = require('../desktop/continuity.mjs')
+      const state = continuity.continuityState(project)
+      const rule = state.rules.find((item) => item.id === id)
+      if (!rule) throw notFound('记忆规则', id)
+      const value = { op: 'removeRule', id }
+      continuity.applyContinuityAction(project, value, record)
+      return { value, data: { action: value, removed: rule } }
+    })
+  })
+  write('checkpoint save', { task: '!ID', study: '!ID', goal: '!目标', next: '!下一步', reason: '说明' }, '保存某实验方案的续接检查点及用户说明。', (ctx) => {
+    const taskId = required(ctx.opts, 'task')
+    const studyId = required(ctx.opts, 'study')
+    const goal = limited(required(ctx.opts, 'goal'), 300, 'goal')
+    const next = limited(required(ctx.opts, 'next'), 300, 'next')
+    const reason = limited(ctx.opts.reason === undefined ? '' : String(ctx.opts.reason).trim(), 200, 'reason')
+    return change(ctx, 'continuity', (project) => {
+      sameTaskStudy(project, taskId, studyId)
+      const continuity = require('../desktop/continuity.mjs')
+      const value = { op: 'checkpoint', taskId, studyId, goal, next, reason }
+      const state = continuity.applyContinuityAction(project, value, record)
+      return {
+        value, data: { action: value, checkpoint: state.checkpoints[0] },
+        select: (saved) => ({ checkpoint: continuity.continuityState(saved).checkpoints[0] }),
+      }
+    })
+  })
+  write('checkpoint remove', { id: '!ID' }, '删除检查点。', (ctx) => {
+    const id = required(ctx.opts, 'id')
+    return change(ctx, 'continuity', (project) => {
+      const continuity = require('../desktop/continuity.mjs')
+      const state = continuity.continuityState(project)
+      const checkpoint = state.checkpoints.find((item) => item.id === id)
+      if (!checkpoint) throw notFound('检查点', id)
+      const value = { op: 'removeCheckpoint', id }
+      continuity.applyContinuityAction(project, value, record)
+      return { value, data: { action: value, removed: checkpoint } }
+    })
+  })
+  add('handoff show', { task: '!ID', study: '!ID' }, '只读查看匹配任务和方案的逐项进度、适用规则与安全交接卡。', ({ project, opts, store }) => {
+    const taskId = required(opts, 'task')
+    const studyId = required(opts, 'study')
+    sameTaskStudy(project, taskId, studyId)
+    const continuity = require('../desktop/continuity.mjs')
+    const handoff = continuity.buildHandoff(project, store.jobs(project.id), { taskId, studyId })
+    if (handoff.canShare !== true) {
+      const blocked = Array.isArray(handoff.blocked) ? handoff.blocked.map(String) : []
+      throw new CliError('HANDOFF_BLOCKED', '当前续接被阻止，不能输出交接卡：' + (blocked.join('；') || '存在续跑限制'),
+        { blocked, canShare: false })
+    }
+    return output(handoff, handoff.markdown)
+  })
   add('study show', { id: '!ID' }, '查看方案设置和逐项进度。', ({ project, opts, store, modules }) => {
     const study = studyOf(project, required(opts, 'id'))
     return output({ project: ref(project), study, progress: modules.study.studyProgress(study, project, store.jobs(project.id)) })

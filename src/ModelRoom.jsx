@@ -1,16 +1,31 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { FolderOpen, MessagesSquare, Plus, Send, Settings2, Square, X } from 'lucide-react'
 import { Button, Empty, Field, Head, Modal, Select, date, invoke, useApp } from './ui'
 import { MarkdownMessage } from './agent/MarkdownMessage'
 import { ChatIdentity, profileText } from './ChatIdentity'
 import { RoomHandoff } from './RoomHandoff'
+import { ReplyBody } from './ReplyBody'
+import { buildHandoff } from '../desktop/continuity.mjs'
 import general from '../desktop/chat-scope.json'
 import './model-room.css'
+import './reply-body.css'
 
 const stages = { dispatch: '等待模型回传', medium: 'Medium 复核中', high: 'High 复核中' }
 const verdicts = { pass: '通过', issues: '发现问题', inconclusive: '证据不足', escalate: '需要深入复核' }
 const acceptanceLabels = { unaccepted: '未验收', needs_review: '需核对', accepted: '已验收' }
+const taskStateLabels = {
+  pending_plan: '待计划', pending_confirm: '待确认', executing: '执行中',
+  blocked: '受阻', verifying: '核验中', approved: '已通过', failed: '失败', cancelled: '已取消',
+}
+const dispatchLabels = {
+  pending: '待派发', running: '运行中', completed: '已回传', failed: '失败',
+  timeout: '超时', interrupted: '已停止', invalid: '派工块无效', none: '未请求派工', no_receipt: '未回执',
+}
 const blankConnection = { name: '', model: '', baseUrl: '', key: '' }
+
+function defaultTimeoutSec(target) {
+  return target === 'dsh' ? 1200 : 300
+}
 
 function RoomSettings({ room, run, close }) {
   const [form, setForm] = useState(null)
@@ -117,6 +132,17 @@ function RoomConnection({ item, edit }) {
 
 function RoomReply({ label, result, onQuote }) {
   const usage = usageText(result.usage)
+  const truncation = result.truncation
+  const notice = !result.truncated
+    ? ''
+    : truncation?.reason === 'dsh_answer_truncated'
+      ? `回复已截断（DSH 上游自报）：已保留 ${truncation.retainedLength ?? result.text.length} 字，`
+        + (Number.isFinite(truncation.omittedLength) ? `省略 ${truncation.omittedLength} 字` : '后续内容被上游省略')
+        + '；证据不完整。'
+      : truncation && Number.isFinite(truncation.retainedLength) && Number.isFinite(truncation.omittedLength)
+        ? `回复已截断：原文 ${truncation.originalLength ?? result.text.length} 字，已保留 ${truncation.retainedLength} 字，`
+          + `省略 ${truncation.omittedLength} 字（上限 ${truncation.limit} 字）；证据不完整。`
+        : `回复已截断，证据不完整；已保留 ${result.text.length} 字。`
   return (
     <div className="model-room-reply">
       <div className="model-room-byline">
@@ -126,9 +152,9 @@ function RoomReply({ label, result, onQuote }) {
           引用
         </Button>
       </div>
-      <MarkdownMessage text={result.text} />
+      <ReplyBody text={result.text} truncated={Boolean(result.truncated)} />
       {usage && <small>{usage}</small>}
-      {result.truncated && <small>回复已截断，证据不完整。</small>}
+      {result.truncated && <small className="model-room-warning">{notice}</small>}
       {result.toolErrors > 0 && <small>DSH 报告 {result.toolErrors} 次工具失败，请查看复核结果。</small>}
     </div>
   )
@@ -148,17 +174,24 @@ function RoomReference({ job }) {
   const info =
     job.referenceInfo ||
     (job.referenceId ? { jobId: job.referenceId, part: job.referencePart, sourceIncomplete: false } : null)
+  const stale = Boolean(job.referenceStale)
   return (
     <details>
       <summary>
         引用的回复 · {profileText(job.referenceMeta, '来源未记录').provider}
         {info?.sourceIncomplete ? ' · 来源不完整（已截断）' : ''}
+        {stale ? ' · 引用已过期' : ''}
       </summary>
       {info && (
         <small className={info.sourceIncomplete ? 'model-room-warning' : undefined}>
           来源任务 {info.jobId} · {info.part === 'result' ? '模型回复' : info.part + ' 复核'}
           {info.sourceIncomplete ? ' · 引用已截断，请核对原文' : ''}
           {info.taskTruncated ? ' · 附带的原任务已截断' : ''}
+        </small>
+      )}
+      {stale && (
+        <small className="model-room-warning" role="status">
+          引用的来源结果已变化，引用已过期；请重新引用，系统不会自动改稿。
         </small>
       )}
       {job.referenceMeta && <ChatIdentity meta={job.referenceMeta} />}
@@ -220,18 +253,39 @@ function Room({ host }) {
   const [room, setRoom] = useState(null)
   const [draft, setDraft] = useState('')
   const [target, setTarget] = useState('dsh')
-  const [reviewMode, setReviewMode] = useState('auto')
+  const [reviewMode, setReviewMode] = useState('off')
   const [write, setWrite] = useState(false)
   const [commandDsh, setCommandDsh] = useState(false)
   const [dshWrite, setDshWrite] = useState(false)
   const [allowGrok, setAllowGrok] = useState(false)
   const [reference, setReference] = useState(null)
+  const [lockModel, setLockModel] = useState(false)
+  const [timeoutSec, setTimeoutSec] = useState(String(defaultTimeoutSec('dsh')))
+  const [now, setNow] = useState(Date.now())
   const [settings, setSettings] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const scroll = useRef(null)
   const textarea = useRef(null)
   const refresh = useRef(null)
+
+  const handoffCard = useMemo(() => {
+    if (!handoff) return null
+    try {
+      return buildHandoff(p, jobs, { taskId: handoff.taskId, studyId: handoff.studyId })
+    } catch (error) {
+      return { error: error.message }
+    }
+  }, [handoff, p, jobs])
+  const handoffStale = Boolean(
+    handoff &&
+    (!handoffCard ||
+      handoffCard.error ||
+      !handoffCard.canShare ||
+      handoffCard.attachmentSignature !== handoff.signature ||
+      handoffCard.studyId !== handoff.studyId ||
+      handoffCard.taskId !== handoff.taskId),
+  )
 
   useEffect(() => {
     let live = true
@@ -257,6 +311,7 @@ function Room({ host }) {
   }, [host])
 
   const last = room?.jobs.at(-1)
+  const hasRunning = Boolean(room?.jobs.some((job) => job.status === 'running'))
   useEffect(() => {
     if (!scroll.current) return
     if (historyRoom?.project === host) {
@@ -264,6 +319,13 @@ function Room({ host }) {
       if (job) job.scrollIntoView({ block: 'start' })
     } else scroll.current.scrollTop = scroll.current.scrollHeight
   }, [last?.id, last?.stage, last?.status, historyRoom, host])
+
+  useEffect(() => {
+    if (!hasRunning) return undefined
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [hasRunning])
 
   async function run(op, fields) {
     const result = await invoke('modelRoom', { id: host, op, ...fields })
@@ -307,36 +369,65 @@ function Room({ host }) {
     textarea.current?.focus()
   }
 
+  function changeTarget(next) {
+    setTarget(next)
+    setHandoff(null)
+    setReference(null)
+    setAllowGrok(false)
+    setWrite(false)
+    setCommandDsh(false)
+    setDshWrite(false)
+    setLockModel(false)
+    setTimeoutSec(String(defaultTimeoutSec(next)))
+  }
+
+  function remainingSeconds(deadlineAt) {
+    if (!deadlineAt) return null
+    const time = Date.parse(deadlineAt)
+    if (!Number.isFinite(time)) return null
+    return Math.max(0, Math.ceil((time - now) / 1000))
+  }
+
   if (!room) return <Empty title={error || '正在载入多模型聊天室'} />
-  const available = room.availability[target] ?? room.connections.some((item) => item.id === target)
+  const available =
+    target === 'auto' ? true : (room.availability[target] ?? room.connections.some((item) => item.id === target))
   const isDsh = target === 'dsh'
   const isGrok = target === 'grok'
   const isLocal = Object.hasOwn(room.availability, target)
+  const selectedProfile = (room.models || []).find((item) => item.id === target)
+  const timeoutNumber = Number(timeoutSec)
+  const timeoutValid =
+    Number.isInteger(timeoutNumber) && timeoutNumber >= 1 && timeoutNumber <= 1800
   const activeCount = room.jobs.filter((job) => job.status === 'running').length
   const canSend =
     !pending &&
     available &&
     draft.trim() &&
     (target !== 'grok' || allowGrok) &&
-    (!commandDsh || Boolean(room.directory))
+    (!commandDsh || Boolean(room.directory)) &&
+    timeoutValid &&
+    (!handoff || (!handoffStale && !write && !commandDsh && !dshWrite))
   const send = () =>
     act('send', {
       target,
       text: draft,
       reviewMode,
-      write,
-      commandDsh: isGrok && commandDsh,
-      dshWrite: isGrok && commandDsh && dshWrite,
+      write: handoff ? false : write,
+      commandDsh: !handoff && isGrok && commandDsh,
+      dshWrite: !handoff && isGrok && commandDsh && dshWrite,
       handoff,
       useDirectory: !handoff && Boolean(room.directory) && isLocal,
-      referenceId: reference?.id,
-      referencePart: reference?.part,
-      includeReferenceTask: reference?.includeTask,
+      referenceId: handoff ? undefined : reference?.id,
+      referencePart: handoff ? undefined : reference?.part,
+      includeReferenceTask: handoff ? undefined : reference?.includeTask,
+      timeoutMs: timeoutValid ? timeoutNumber * 1000 : undefined,
+      lockModel: target !== 'auto' && lockModel,
     })
 
   return (
     <section className="model-room" aria-label="多模型聊天室">
       <Head title="多模型聊天室">
+        <Button onClick={() => { localStorage.removeItem('evidentChatRoom'); location.reload() }}>切换到 OpenMaus</Button>
         <div className="chat-scope" aria-label="聊天室范围">
           <button aria-pressed={!roomGeneral} onClick={() => setRoomGeneral(false)} title={p.name}>{p.name}</button>
           <button aria-pressed={roomGeneral} onClick={() => setRoomGeneral(true)}>{general.name}</button>
@@ -360,13 +451,29 @@ function Room({ host }) {
             <div className="model-room-user">
               <div className="model-room-byline">
                 <strong>{job.origin === 'cli' ? 'CLI' : '我'} → {job.label}</strong>
+                <span className={'model-room-state model-room-state-' + (job.taskState || 'pending_confirm')}>
+                  {job.taskStateLabel || taskStateLabels[job.taskState] || '待确认'}
+                </span>
                 <time>{date(job.created)}</time>
               </div>
               <p>{job.text}</p>
+              {job.selection && (
+                <small className="model-room-selection">
+                  {job.selection.manualLock ? '手动锁定 · ' : ''}
+                  选择理由：{job.selection.reason} · 预计消耗：{job.selection.estimatedCost} · 退路：
+                  {job.selection.fallback || '无'}
+                  {job.selection.restricted ? ' · 受限模型（仅手动指定/授权）' : ''}
+                </small>
+              )}
               {job.reference && <RoomReference job={job} />}
             </div>
-            {job.result && (
+            {job.result?.text && (
               <RoomReply label={job.label} result={job.result} onQuote={() => quote(job, 'result')} />
+            )}
+            {job.status !== 'running' && !job.result?.text && (
+              <div className="model-room-missing" role="note">
+                {job.result ? '模型回复为空，未保存可显示正文。' : '缺少回复正文：此记录未保存模型回复全文，无法恢复。'}
+              </div>
             )}
             {job.medium && (
               <RoomReply label="GPT · Medium 复核" result={job.medium} onQuote={() => quote(job, 'medium')} />
@@ -375,22 +482,55 @@ function Room({ host }) {
               <RoomReply label="GPT · High 复核" result={job.high} onQuote={() => quote(job, 'high')} />
             )}
             {job.status === 'running' && (
-              <div className="model-room-running" role="status">
-                <span>{stages[job.stage]}…</span>
-                <Button icon={Square} onClick={() => act('stop', { jobId: job.id })} disabled={pending}>
-                  停止
-                </Button>
+              <div className="model-room-running-wrap" role="status">
+                <div className="model-room-running">
+                  <span>{job.progress?.label || stages[job.stage] || '处理中'}…</span>
+                  {job.deadlineAt && (
+                    <span className="model-room-deadline">
+                      截止 {new Date(job.deadlineAt).toLocaleTimeString('zh-CN', { hour12: false })}
+                      {remainingSeconds(job.deadlineAt) !== null
+                        ? '（剩余 ' + remainingSeconds(job.deadlineAt) + ' 秒）'
+                        : ''}
+                    </span>
+                  )}
+                  <Button icon={Square} onClick={() => act('stop', { jobId: job.id })} disabled={pending}>
+                    停止
+                  </Button>
+                </div>
+                <div
+                  className="model-room-progress"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={job.progress?.percent ?? 0}
+                >
+                  <span style={{ width: Math.max(0, Math.min(100, job.progress?.percent ?? 0)) + '%' }} />
+                </div>
+              </div>
+            )}
+            {job.commandDsh && (
+              <div className="model-room-dispatch">
+                DeepSeek 子任务：{dispatchLabels[job.dispatchStatus] || job.dispatchStatus || '待派发'}
+                {job.dispatchJobId ? ' · ' + job.dispatchJobId : ''}
               </div>
             )}
             {job.error && (
               <div className="model-room-error" role="status">
-                {job.error}
+                {job.errorLabel ? job.errorLabel + '：' : ''}{job.error}
               </div>
             )}
             {job.dispatchError && (
               <div className="model-room-error" role="status">
                 {job.dispatchError}
               </div>
+            )}
+            {job.recovery && (
+              <details className="model-room-recovery">
+                <summary>恢复与安全下一步：{job.recovery.nextStep}</summary>
+                {job.recovery.done?.length > 0 && <small>已完成：{job.recovery.done.join('；')}</small>}
+                {job.recovery.changed?.length > 0 && <small>变化：{job.recovery.changed.join('；')}</small>}
+                {job.recovery.unknown?.length > 0 && <small>仍未知：{job.recovery.unknown.join('；')}</small>}
+              </details>
             )}
             <RoomAcceptance
               job={job}
@@ -428,26 +568,60 @@ function Room({ host }) {
           if (canSend) send()
         }}
       >
+        <details className="model-room-policy">
+          <summary>模型能力、选择规则与预算</summary>
+          <p className="model-room-note">
+            预算：{room.budget?.label || '未接入统一预算模块（已保留派发前预留与结束对账入口）'}
+          </p>
+          <p className="model-room-note">
+            交接范围：
+            {handoff
+              ? handoffStale
+                ? '交接卡内容已变化，已禁止发送，请移除并重新附加。'
+                : '仅附加交接卡内容；不附带工作目录或写入授权。'
+              : '发送任务正文与主动引用的回复；目录与写入权限仅按本次显式勾选生效。'}
+          </p>
+          <ul className="model-room-models">
+            {(room.models || []).map((profile) => (
+              <li key={profile.id}>
+                <strong>{profile.label}</strong> · {profile.role} · 能力：{profile.capabilities.join('、')} ·
+                预计消耗：{profile.estimatedCost} · 退路：{profile.fallback || '无'}
+                {profile.restricted ? ' · 受限模型（仅手动指定或明确授权升级）' : ''} ·
+                {profile.available ? '当前可用' : '当前不可用'}
+              </li>
+            ))}
+          </ul>
+          <ul className="model-room-rules">
+            {(room.rules || []).map((rule) => (
+              <li key={rule}>{rule}</li>
+            ))}
+          </ul>
+        </details>
         <div className="model-room-controls">
           <Field label="发送给">
             <Select
               aria-label="发送给"
               value={target}
-              onChange={(event) => {
-                setTarget(event.target.value)
-                setHandoff(null)
-                setAllowGrok(false)
-                setWrite(false)
-                setCommandDsh(false)
-                setDshWrite(false)
-              }}
+              onChange={(event) => changeTarget(event.target.value)}
               items={[
+                ['auto', '自动推荐（按能力与规则）'],
                 ['dsh', 'DeepSeek · DSH'],
                 ['codex-design', 'GPT-6.3 Astra · 设计'],
                 ['codex', 'GPT · Codex Medium'],
                 ['grok', 'Grok Build'],
                 ...room.connections.map((item) => [item.id, item.name]),
               ]}
+            />
+          </Field>
+          <Field label="执行超时（秒）">
+            <input
+              aria-label="执行超时（秒）"
+              type="number"
+              min="1"
+              max="1800"
+              step="1"
+              value={timeoutSec}
+              onChange={(event) => setTimeoutSec(event.target.value)}
             />
           </Field>
           {isDsh && (
@@ -487,6 +661,31 @@ function Room({ host }) {
             </div>
           )}
         </div>
+        {target !== 'auto' && (
+          <label className="model-room-write">
+            <input
+              type="checkbox"
+              checked={lockModel}
+              onChange={(event) => setLockModel(event.target.checked)}
+            />
+            锁定此模型（记录手动选择理由，不自动切换）
+          </label>
+        )}
+        {target !== 'auto' && selectedProfile && (
+          <small className="model-room-selection-hint">
+            {selectedProfile.role} · 预计消耗：{selectedProfile.estimatedCost} · 退路：
+            {selectedProfile.fallback || '无'}
+            {selectedProfile.restricted ? ' · GPT-6.3 仅在你手动指定或明确授权升级时使用' : ''}
+          </small>
+        )}
+        {target === 'auto' && (
+          <small className="model-room-note">
+            发送时按能力、授权、数据范围和预算自动选择，实际选择与退路记录在任务卡中。
+          </small>
+        )}
+        {!timeoutValid && (
+          <small className="model-room-note model-room-warning">执行超时需为 1 至 1800 秒的整数。</small>
+        )}
         {!roomGeneral && (handoff || p.studies?.length > 0) && (
           <RoomHandoff
             key={target}
@@ -502,6 +701,11 @@ function Room({ host }) {
               setAllowGrok(false)
             }}
           />
+        )}
+        {handoffStale && (
+          <small className="model-room-note model-room-warning" role="alert">
+            交接卡内容已变化，已禁止发送；请移除交接卡后重新附加。
+          </small>
         )}
         {isDsh && room.directory && !handoff && (
           <label className="model-room-write">
@@ -549,6 +753,9 @@ function Room({ host }) {
         {activeCount > 0 && <small className="model-room-note">{activeCount} 个任务运行中，可以继续提交。</small>}
         {isDsh && reviewMode !== 'off' && !room.availability.codex && (
           <small className="model-room-note">当前未发现 Codex CLI。可以先选择只接收 DSH 回复。</small>
+        )}
+        {isDsh && reviewMode === 'off' && (
+          <small className="model-room-note">复核默认关闭，不自动消耗 Codex 额度。</small>
         )}
         {reference && (
           <div className="model-room-reference">

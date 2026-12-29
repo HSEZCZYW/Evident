@@ -13,6 +13,27 @@
 
 ## 版本记录
 
+### 1.0.0 本地开发版 · 智能科研执行（未发布）
+
+本版本仍为本地开发版，尚未发布、未生成正式安装包或签名产物。`package.json` 与 `package-lock.json` 中包自身版本统一为 `1.0.0`，未刷新依赖版本；`node bin/evident.cjs --help` 与 `capabilities --json` 已显示 `1.0.0`（共 115 个命令）。
+
+- **预检与受控执行**。新增 `preflight`、`execution plan/show/apply/cancel` 与共享领域层：本地检查任务绑定、阻断规则、授权、工作目录、脚本指纹、解释器、依赖、数据、输出冲突、磁盘、队列/锁，GPU 任务才查询设备；远端仅在用户授权观测内核对，未知或过期保持“未知”。计划默认只选缺失项且批次上限为 1，失败项需显式 `--retry-failed`；计划绑定 `planId`、完整签名与 5 分钟有效期，`--apply` 时服务端重新预检、拒绝篡改/过期/撤权旧计划，并在事务内按运行身份去重提交现有串行队列。取消区分停止等待、`cancel-pending` 与 `stop-owned`；远端无可靠回执时仅导出清单与核查步骤。
+- **恢复与核验**。`execution show` 返回总状态（保留底层作业状态）、作业、逐项核验缺口和恢复快照；核验依据退出码、有限指标、必需指标、seed、有效参数、脚本版本与产物来源，模型 `completed` 不自动等于科研通过。每个方案最多保留最近 20 条执行快照于 `prefs` 的 `execution:history:<项目ID>:<方案ID>`，重启后不自动重跑。桌面方案页新增「执行预检与确认」和「执行进度、恢复与验收」面板。
+- **用量、预算与价格**。新增 `usage summary`、`budget show/set/remove`、`price list/set/remove` 及统一账本表 `usage_records`、`usage_limits`、`usage_prices`、`usage_resources`；覆盖研究助手、分析/绘图请求及聊天室派发/子任务/复核阶段。支持项目/任务/周期限额、请求数/步数/重试上限、严格预算、请求前原子预留与结束对账；价格/上界/币种未知或零预算时严格模式暂停，失败/取消保留已发生用量或未知费用，重启对账标记失联预留为中断。只读查询不创建用量表。
+- **聊天室状态与派工**。新增 `room status`、`room review`、`room wait` 只读/受控入口；`room send` 支持 `auto` 能力选择、手动锁定、受限 GPT-6.3 升级授权、有限超时、相同在途任务复用、引用截断与来源标记、失败/超时/未回执缺口和恢复下一步。Grok 指挥 DeepSeek 需显式 `--command-dsh` 与 `--cwd`，子任务写入还需用户 `--dsh-write` 且派工块声明写入，模型输出不能越权。
+- **文档**。更新本手册的 1.0 本地开发版上手、权限边界、可执行 CLI 示例和当前限制；新增 [Evident 1.0 迁移与回滚](docs/Evident-1.0-迁移与回滚.md)，说明 `.evident` 项目备份与完整 `research.sqlite` 的差异、升级前备份、迁移自检及回滚。保留 0.8/0.9 既有说明。
+- **当前限制**。未生成正式安装包或签名产物，未执行发布。统一预算/价格配置通过 CLI 与桌面 IPC 提供，没有独立预算价格设置页；CLI `room status` 的 `budget` 字段已接入统一预算只读快照（限额、已用、预留、超限告警、零限额与未配置区分，缺表不建表）；`execution show --conclusions` 与 `execution import --study --file [--apply]` 已接入 CLI，但桌面导入/论文页面尚未接入结论引用校验与导入冲突归并。真实 Electron 窗口、长时间自主接管、正式安装包/签名、真实 SSH/SFTP/GPU 未验证；实际派工验证过 Grok 写入→DSH 读回另写；未评估或宣称成本节省比例。
+
+本轮实际检查（以 `.local/agent10-s3` 最终日志为准；隔离副本、临时数据库或合成数据）：
+
+- `node bin/evident.cjs --help` 输出 `Evident 命令行 1.0.0`；`node bin/evident.cjs capabilities --json` 返回 `version: "1.0.0"`、`commandCount: 115`、`readOnly: true`。
+- 前端构建 `npm.cmd run build` 退出码 0（`.local/agent10-s3/build.log`、`summary.txt`）。
+- 全量 Node 自动化 271 项全部通过，0 失败、0 跳过（`.local/agent10-s3/tests.log` 记录 `tests 271 / pass 271 / fail 0 / skipped 0`，`summary.txt` 中 `nodeTest 0`），覆盖预检、执行计划/确认/防重、恢复、用量预算、聊天室派工、结论引用核对与绑定方案导入，以及父子超时模拟测试（`tests/room-lead-timeout.test.cjs` 3 项）。
+- 桌面主进程/preload IPC 与执行链路隔离联调 `tests/execution-desktop.cjs` 退出码 0（`.local/agent10-s3/execution.log` 输出 `OK execution-desktop`；`summary.txt` 中 `mockIPC 0`），使用临时库、合成脚本、真实服务与队列以及 Electron 主进程/preload 桩，不启动真实窗口。
+- 上一轮 `.local/agent10-s2` 的 React SSR 首屏渲染模拟 26/26 断言（`ExecutionPanel` 14 项、`UsageBudget` 12 项，`.local/agent10-s2/ssr-report.json`）仍为上一轮结果，本轮未重跑。
+- **Electron 真实窗口未验证**：`.local/agent10-s3/study.log` 记录 Playwright 启动 Electron 报 `Process failed to launch!`，`.local/agent10-s3/summary.txt` 为 `electron 1`；上一轮 `.local/agent10-s2` 的 `electron-qa.log`、`study.log` 与隔离直启日志同样显示进程立即退出、标准输出为空、未生成用户数据。按受限宿主不重试 Electron 启动的约束未继续尝试；不能据此认定是 1.0 应用缺陷，但真实桌面启动、IPC 往返与端到端流程尚未证实，需在正常桌面宿主复测。
+- 实际派工验证：已实际运行 Grok 写入→DSH 读回另写；父子超时修复有模拟测试覆盖；长时间自主接管未验证。未执行正式安装包/签名构建、发布、真实 SSH/SFTP/GPU 调用或联网检索；未验证真实桌面端到端。因此不宣称正式发布或桌面验收已通过。
+
 ### 0.8.0 开发版 · Agent 可靠性
 
 - 侧栏和 CLI 传递任务与数据集。未指定且存在多个候选时，引用和分析工具会要求明确数据集。当前引用优先于可截断的摘要。

@@ -23,10 +23,33 @@ function parseOutput(stdout) {
   }
   if (!last) throw Error('模型没有返回结果')
   if (last.runner_completed === false) throw Error(last.error || last.reason || '模型调用失败')
+  const answer = redact(last.answer || '')
+  const truncated = !!last.answer_truncated
+  const originalLength = Number.isFinite(last.answer_original_length)
+    ? last.answer_original_length
+    : Number.isFinite(last.answer_length)
+      ? last.answer_length
+      : null
+  const truncation = truncated
+    ? {
+        reason: 'dsh_answer_truncated',
+        reportedBy: 'DSH',
+        limit: Number.isFinite(last.answer_limit) ? last.answer_limit : 2400,
+        originalLength,
+        retainedLength: answer.length,
+        omittedLength: Number.isFinite(last.answer_omitted)
+          ? last.answer_omitted
+          : originalLength !== null
+            ? Math.max(0, originalLength - answer.length)
+            : null,
+        unit: 'chars',
+      }
+    : null
   return {
     session: last.session || session,
-    answer: redact(last.answer || ''),
-    truncated: !!last.answer_truncated,
+    answer,
+    truncated,
+    ...(truncation ? { truncation } : {}),
     reason: last.reason || '',
   }
 }

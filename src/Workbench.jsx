@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Database,
   Folder,
   FolderOpen,
@@ -16,12 +18,96 @@ import {
   X,
 } from 'lucide-react'
 import { Logo, useApp } from './ui'
+import { PLAN_INTENT_KEY, buildPlanIntent } from './ExecutionPanel'
 
 const groups = [
   ['研究资料', ['library', 'plans', 'mentor']],
   ['实验与数据', ['tasks', 'study', 'files', 'experiments', 'results']],
   ['论文与图表', ['plot', 'table', 'writing']],
 ]
+
+export function workbenchExecutionOverview(project = {}, jobs = [], runs = []) {
+  const tasks = Array.isArray(project?.tasks) ? project.tasks.filter((task) => task && typeof task === 'object') : []
+  const studies = Array.isArray(project?.studies) ? project.studies.filter((study) => study && typeof study === 'object') : []
+  const jobList = Array.isArray(jobs) ? jobs.filter((job) => job && typeof job === 'object') : []
+  const taskById = new Map(tasks.map((task) => [task.id, task]))
+  const blockRules = Array.isArray(project?.continuity?.rules)
+    ? project.continuity.rules.filter((rule) => rule && rule.kind === 'block' && (rule.action === 'all' || rule.action === 'resume'))
+    : []
+  const ruleBlocksTask = (taskId) => blockRules.some((rule) => !rule.taskId || rule.taskId === taskId)
+  const activeJobs = jobList.filter((job) => ['pending', 'running'].includes(job.status))
+  const blockedTasks = []
+  const seen = new Set()
+  const push = (taskId, studyId, reason, next, kind) => {
+    const id = [taskId || '', studyId || '', reason || '', kind || ''].join('|')
+    if (seen.has(id)) return
+    seen.add(id)
+    const task = taskById.get(taskId)
+    const study = studies.find((item) => item.id === studyId)
+    blockedTasks.push({
+      id,
+      kind: kind || 'execution',
+      taskId: taskId || '',
+      studyId: studyId || '',
+      title: study?.title || task?.title || '实验任务',
+      taskTitle: task?.title || '',
+      reason,
+      next,
+    })
+  }
+  for (const study of studies) {
+    const task = taskById.get(study.taskId)
+    if (!task) {
+      push(study.taskId || '', study.id || '', '实验方案关联的任务已移除', '重新关联已有实验任务或新建方案', 'target')
+      continue
+    }
+    if (ruleBlocksTask(task.id)) {
+      push(task.id, study.id, '记忆规则禁止续跑', '到「记忆与续接」核对并解除阻断规则', 'rules')
+      continue
+    }
+    const failedJob = jobList.find((job) => job.studyId === study.id && ['failed', 'interrupted'].includes(job.status))
+    if (failedJob) {
+      push(task.id, study.id, '存在失败或中断的运行作业', '查看失败日志；仅显式勾选重试失败项或停止明确归属作业', 'job')
+      continue
+    }
+    if (task.remote) {
+      push(task.id, study.id, '远端任务无本地可靠执行回执', '生成只读计划，仅导出清单、运行器与核查步骤', 'remote')
+      continue
+    }
+    if (!study.binding) {
+      push(task.id, study.id, '尚未绑定本地 Python 脚本', '到实验方案选择并确认脚本后重新预检', 'script')
+      continue
+    }
+    if (activeJobs.some((job) => job.studyId === study.id)) {
+      push(task.id, study.id, '存在排队或运行中的作业', '等待完成；必要时仅取消未启动项或停止明确归属作业', 'inflight')
+      continue
+    }
+  }
+  for (const job of jobList) {
+    if (!['failed', 'interrupted'].includes(job.status)) continue
+    if (studies.some((study) => study.id === job.studyId || study.taskId === job.taskId)) continue
+    const task = taskById.get(job.taskId)
+    if (task) push(task.id, '', '存在失败或中断的运行作业', '查看失败日志并核对所属方案', 'job')
+  }
+  if (!studies.length && blockRules.length) {
+    push('', '', '存在阻断续跑的项目规则', '先到「记忆与续接」核对规则', 'rules')
+  }
+  let nextStep = ''
+  if (blockedTasks.length) nextStep = blockedTasks[0].next
+  else if (activeJobs.length) nextStep = '等待在途作业完成，或核对归属后停止明确作业；重启后先刷新实际状态。'
+  else if (studies.length) {
+    const unbound = studies.find((study) => !study.binding && !taskById.get(study.taskId)?.remote)
+    nextStep = unbound ? '为实验方案绑定脚本后生成只读执行计划，默认只试跑 1 项。' : '生成只读执行计划并核对预检、范围与预算，再确认试跑。'
+  } else if (tasks.length) nextStep = '先设计实验方案，再生成只读执行计划。'
+  else nextStep = '先创建实验任务，再设计实验方案。'
+  return {
+    blocked: blockedTasks.length > 0,
+    blockedTasks,
+    activeCount: activeJobs.length,
+    nextStep,
+    totalStudies: studies.length,
+  }
+}
 
 function Tool({ title, icon: Icon, action, pressed }) {
   return (
@@ -38,8 +124,9 @@ function Tool({ title, icon: Icon, action, pressed }) {
 }
 
 export function WorkbenchBar({ collapsed, toggle }) {
-  const { p, open, go, jobs } = useApp()
+  const { p, open, go, jobs, runs = [] } = useApp()
   const count = jobs.filter((j) => j.status === 'running').length
+  const overview = workbenchExecutionOverview(p, jobs, runs)
   return (
     <div className="ide-bar research-bar">
       <button
@@ -58,7 +145,7 @@ export function WorkbenchBar({ collapsed, toggle }) {
       <Tool icon={Plus} title="新建项目" action={() => open('create')} />
       <div className="ide-spacer" />
       <button className="ide-config" onClick={() => go('experiments')} title="查看任务队列和实验记录">
-        <span>{count ? count + ' 个实验运行中' : '本地实验'}</span>
+        <span>{count ? count + ' 个实验运行中' : overview.blocked ? overview.blockedTasks.length + ' 项执行受阻' : '本地实验'}</span>
         <ChevronRight size={13} />
       </button>
       <button
@@ -84,8 +171,9 @@ export function WorkbenchBar({ collapsed, toggle }) {
 }
 
 export function ProjectPane({ page, nav, toggle, resize }) {
-  const { p, go, open, runs } = useApp()
+  const { p, go, open, runs, toast, taskId, focusTask } = useApp()
   const [folded, fold] = useState([])
+  const studies = Array.isArray(p.studies) ? p.studies : []
   const counts = {
     library: p.papers.length,
     plans: p.plans.filter((x) => !x.done).length,
@@ -114,6 +202,31 @@ export function ProjectPane({ page, nav, toggle, resize }) {
         )}
       </button>
     )
+  }
+  function startPlan() {
+    const study = studies.find((item) => item.taskId === taskId) || studies[0]
+    if (!study) { go('study'); return }
+    let intent = null
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        intent = buildPlanIntent(p.id, study.id, 1)
+        sessionStorage.setItem(PLAN_INTENT_KEY, JSON.stringify(intent))
+      }
+    } catch {
+      // 会话存储不可用时仍允许跳转到方案页手动生成计划。
+    }
+    if (intent) {
+      try {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof window.CustomEvent === 'function') {
+          window.dispatchEvent(new window.CustomEvent('evident:execution-intent', { detail: intent }))
+        }
+      } catch {
+        // 事件通知失败时方案页仍可从会话存储读取意图。
+      }
+    }
+    if (typeof toast === 'function') toast('已打开实验方案，正在生成只读执行计划')
+    if (study.taskId && typeof focusTask === 'function') focusTask(study.taskId)
+    go('study')
   }
   return (
     <>
@@ -150,7 +263,21 @@ export function ProjectPane({ page, nav, toggle, resize }) {
                   <Folder size={15} />
                   {group}
                 </button>
-                {!shut && ids.map(row)}
+                {!shut && ids.map((id) => (
+                  <Fragment key={id}>
+                    {row(id)}
+                    {id === 'study' && studies.length > 0 && (
+                      <button
+                        className="project-exec-intent"
+                        title="发起只读执行计划并跳转到实验方案页确认"
+                        onClick={startPlan}
+                      >
+                        <ClipboardList size={13} />
+                        预检并生成执行计划
+                      </button>
+                    )}
+                  </Fragment>
+                ))}
               </section>
             )
           })}
@@ -220,6 +347,7 @@ export function OpenPages({ nav, page, items, remove }) {
 export function WorkbenchStatus({ title }) {
   const { p, go, open, runs, jobs } = useApp()
   const active = jobs.filter((j) => ['running', 'pending'].includes(j.status)).length
+  const overview = workbenchExecutionOverview(p, jobs, runs)
   return (
     <footer className="work-status">
       <button onClick={() => open('projects')} title={p.name}>
@@ -229,6 +357,18 @@ export function WorkbenchStatus({ title }) {
       <ChevronRight size={12} />
       {title}
       <div className="space" />
+      <button
+        className={overview.blocked ? 'exec-status-alert' : ''}
+        onClick={() => go('study')}
+        title={'执行下一步：' + overview.nextStep}
+      >
+        {overview.blocked ? <AlertTriangle size={13} /> : <ClipboardList size={13} />}
+        <span>
+          {overview.blocked
+            ? overview.blockedTasks.length + ' 项受阻 · ' + (overview.blockedTasks[0]?.reason || '需处理')
+            : '下一步：' + overview.nextStep}
+        </span>
+      </button>
       <button onClick={() => go('plans')}>
         <ListChecks size={13} />
         {p.plans.filter((x) => !x.done).length} 项待办

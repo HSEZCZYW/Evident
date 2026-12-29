@@ -4,11 +4,18 @@ const path = require('node:path')
 const assert = require('node:assert/strict')
 
 fs.mkdirSync('.local', { recursive: true })
-const work = fs.mkdtempSync(path.resolve('.local/study-'))
+const work = process.env.EVIDENT_TEST_DIR
+  ? path.resolve(process.env.EVIDENT_TEST_DIR)
+  : fs.mkdtempSync(path.resolve('.local/study-'))
+fs.mkdirSync(work, { recursive: true })
+const childTmp = path.join(work, 'tmp')
+fs.mkdirSync(childTmp, { recursive: true })
 const root = path.join(work, 'experiments')
 const task = path.join(root, 'DemoTask')
 fs.mkdirSync(task, { recursive: true })
 const script = path.join(task, 'train.py')
+// 跨尝试标记必须显式落在临时测试根目录，不能依赖每次尝试独立的工作目录。
+const marker = path.join(work, 'first-failure')
 fs.writeFileSync(script, [
   'import argparse, json',
   'from pathlib import Path',
@@ -18,7 +25,7 @@ fs.writeFileSync(script, [
   'p.add_argument("--weight", type=float, required=True)',
   'a = p.parse_args()',
   'assert a.dataset == "Demo"',
-  'marker = Path("first-failure")',
+  'marker = Path(' + JSON.stringify(marker) + ')',
   'if a.seed == 2 and a.weight == 0 and not marker.exists():',
   '    marker.touch()',
   '    raise RuntimeError("synthetic first attempt failure")',
@@ -29,7 +36,14 @@ const packaged = process.argv.includes('--packaged')
   const app = await _electron.launch({
     executablePath: packaged ? path.resolve('release/win-unpacked/Evident.exe') : require('electron'),
     args: packaged ? [] : ['.'],
-    env: { ...process.env, EVIDENT_TEST_DIR: work, EVIDENT_HEADLESS: '1' },
+    env: {
+      ...process.env,
+      EVIDENT_TEST_DIR: work,
+      EVIDENT_DB: process.env.EVIDENT_DB || path.join(work, 'research.sqlite'),
+      TMP: childTmp,
+      TEMP: childTmp,
+      EVIDENT_HEADLESS: process.env.EVIDENT_HEADLESS || '1',
+    },
     timeout: 20000,
   })
   try {
@@ -84,7 +98,13 @@ const packaged = process.argv.includes('--packaged')
     assert.deepEqual(state.project.runs.slice(0, 3), first.project.runs)
     assert.equal(state.jobs.at(0).seed, '2')
     assert.equal(state.jobs.at(0).method, 'Drop')
-    assert.match(state.jobs.find((job) => job.status === 'failed').log, /synthetic first attempt failure/)
+    const failedJob = state.jobs.find((job) => job.status === 'failed')
+    const retryJob = state.jobs.find((job) => job.status === 'done' && job.seed === failedJob?.seed && job.method === failedJob?.method)
+    assert.ok(failedJob && failedJob.attemptPath, '首次失败作业应保留尝试目录')
+    assert.ok(retryJob && retryJob.attemptPath, '后续成功作业应保留尝试目录')
+    assert.notEqual(retryJob.attemptPath, failedJob.attemptPath, '每次尝试应使用独立目录')
+    assert.ok(fs.existsSync(failedJob.attemptPath) && fs.existsSync(retryJob.attemptPath))
+    assert.match(failedJob.log, /synthetic first attempt failure/)
     assert.ok(state.project.runs.every((run) => run.studyId === state.project.studies[0].id &&
       run.taskId === state.project.studies[0].taskId && run.params.dataset === 'Demo'))
     assert.ok(await page.getByRole('button', { name: '提交下一批（0）' }).isDisabled())

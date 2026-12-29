@@ -8,8 +8,24 @@ const MAX_REPORT_BYTES = 8 * 1024 * 1024
 const REFRESH_TIMEOUT_MS = 180000
 const TOOL_LABEL = 'ccusage 20.1.4（离线加固封装）'
 
+function candidateRoots() {
+  const roots = []
+  if (process.env.EVIDENT_CCUSAGE_ROOT) roots.push(path.resolve(process.env.EVIDENT_CCUSAGE_ROOT))
+  roots.push(path.join(__dirname, '..', '.local', 'ccusage-local'))
+  if (process.execPath) roots.push(path.join(path.dirname(process.execPath), 'ccusage-local'))
+  if (process.resourcesPath) roots.push(path.join(process.resourcesPath, 'ccusage-local'))
+  return [...new Set(roots)]
+}
+
 function defaultRoot() {
-  return path.join(__dirname, '..', '.local', 'ccusage-local')
+  const roots = candidateRoots()
+  for (const root of roots) {
+    if (fs.existsSync(path.join(root, 'reports', 'daily-latest.json'))) return root
+  }
+  for (const root of roots) {
+    if (fs.existsSync(root)) return root
+  }
+  return roots[0]
 }
 
 function readJsonFile(file, limit = MAX_REPORT_BYTES) {
@@ -57,10 +73,66 @@ function missingPayload(reason) {
     status: 'missing',
     report: null,
     summary: null,
+    accountUsage: null,
     generatedAt: '',
     tool: TOOL_LABEL,
     warnings: [reason],
     sourcesHint: '开发工作区默认读取 .local/ccusage-local/reports 下的离线快照。打包版不会内置该目录。',
+  }
+}
+
+function validateAccountUsage(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('账户用量快照必须是对象')
+  if (typeof data.totalTokens !== 'number' || !Number.isFinite(data.totalTokens) || data.totalTokens < 0) {
+    throw Error('账户用量缺少有效 totalTokens')
+  }
+  const daily = Array.isArray(data.daily) ? data.daily : []
+  for (const [index, day] of daily.entries()) {
+    if (!day || typeof day !== 'object') throw Error('账户用量 daily[' + index + '] 无效')
+    if (typeof day.period !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day.period)) {
+      throw Error('账户用量 daily[' + index + '] 缺少有效 period')
+    }
+    if (typeof day.totalTokens !== 'number' || !Number.isFinite(day.totalTokens) || day.totalTokens < 0) {
+      throw Error('账户用量 daily[' + index + '] 缺少有效 totalTokens')
+    }
+  }
+  return {
+    source: 'grok-build-account',
+    timezone: typeof data.timezone === 'string' && data.timezone ? data.timezone : 'UTC',
+    generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : '',
+    range: data.range && typeof data.range === 'object' ? data.range : null,
+    totalTokens: data.totalTokens,
+    includedTokens: typeof data.includedTokens === 'number' && Number.isFinite(data.includedTokens) ? data.includedTokens : null,
+    creditUsd: typeof data.creditUsd === 'number' && Number.isFinite(data.creditUsd) ? data.creditUsd : null,
+    weeklyIncludedPercent:
+      typeof data.weeklyIncludedPercent === 'number' && Number.isFinite(data.weeklyIncludedPercent)
+        ? data.weeklyIncludedPercent
+        : null,
+    displayTotal: typeof data.displayTotal === 'string' ? data.displayTotal : '',
+    sourceNote: typeof data.sourceNote === 'string' ? data.sourceNote : '',
+    daily: daily.map((day) => ({
+      period: day.period,
+      totalTokens: day.totalTokens,
+      product: typeof day.product === 'string' ? day.product : 'Grok Build',
+    })),
+    models: Array.isArray(data.models)
+      ? data.models
+          .filter((row) => row && typeof row.model === 'string')
+          .map((row) => ({
+            model: row.model,
+            totalTokens: typeof row.totalTokens === 'number' && Number.isFinite(row.totalTokens) ? row.totalTokens : null,
+          }))
+      : [],
+  }
+}
+
+function readAccountUsage(reportsDir) {
+  const file = path.join(reportsDir, 'grok-account-usage.json')
+  if (!fs.existsSync(file)) return { accountUsage: null, warning: '' }
+  try {
+    return { accountUsage: validateAccountUsage(readJsonFile(file).data), warning: '' }
+  } catch (error) {
+    return { accountUsage: null, warning: 'Grok Build 账户用量快照无法读取：' + error.message }
   }
 }
 
@@ -86,6 +158,7 @@ function createLocalUsage(options = {}) {
         status: 'error',
         report: null,
         summary: null,
+        accountUsage: null,
         generatedAt: '',
         tool: TOOL_LABEL,
         warnings: [error.message],
@@ -103,11 +176,14 @@ function createLocalUsage(options = {}) {
     } else {
       warnings.push('未找到 summary.json，页面改用 daily-latest.json。')
     }
+    const account = readAccountUsage(reportsDir)
+    if (account.warning) warnings.push(account.warning)
     if (!parsed.data.daily.length) {
       return {
         status: 'empty',
         report: parsed.data,
         summary,
+        accountUsage: account.accountUsage,
         generatedAt: summary?.generatedAt || parsed.mtime,
         tool: summary?.tool || TOOL_LABEL,
         warnings: [...warnings, '快照中没有任何日报记录。'],
@@ -118,10 +194,11 @@ function createLocalUsage(options = {}) {
       status: 'ready',
       report: parsed.data,
       summary,
+      accountUsage: account.accountUsage,
       generatedAt: summary?.generatedAt || parsed.mtime,
       tool: summary?.tool || TOOL_LABEL,
       warnings,
-      sourcesHint: '金额是 API 标价估算，不是订阅扣费或 Evident 自身账单。',
+      sourcesHint: '金额是 API 标价估算，不是订阅扣费或 Evident 自身账单。Grok Build 网页账户用量单独展示，不并入本机 CLI 合计。',
     }
   }
 
@@ -179,5 +256,8 @@ module.exports = {
   snapshot: () => localUsage.snapshot(),
   refresh: () => localUsage.refresh(),
   validateReport,
+  validateAccountUsage,
+  candidateRoots,
+  defaultRoot,
   TOOL_LABEL,
 }

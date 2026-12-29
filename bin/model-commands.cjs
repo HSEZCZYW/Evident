@@ -2,6 +2,7 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { spawn } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const agent = require('../desktop/agent/index.cjs')
 const sessions = require('../desktop/agent/sessions.cjs')
@@ -9,8 +10,11 @@ const secrets = require('../desktop/agent/secrets.cjs')
 const gateway = require('../desktop/agent/gateway.cjs')
 const skills = require('../desktop/agent/skills.cjs')
 const activity = require('../desktop/activity.cjs')
-const { readRoom, apiEndpoint, localModels } = require('../desktop/model-room.cjs')
+const {
+  readRoom, apiEndpoint, localModels, modelCatalog, roomStatus, MODEL_RULES, TASK_STATES,
+} = require('../desktop/model-room.cjs')
 const { createProviders, grokStatus } = require('../desktop/room-providers.cjs')
+const { createRoomBudgetReader } = require('../desktop/room-budget.cjs')
 const { roomFor, detach } = require('./room-worker.cjs')
 const { foreground } = require('./foreground.cjs')
 const { historyList, historyShow } = require('../desktop/conversation-history.cjs')
@@ -201,23 +205,233 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
 
   const roomData = (ctx) => readRoom(ctx.store.db, ctx.project.id)
   const jobOf = (ctx, id) => find(roomData(ctx).jobs, id, '聊天室任务')
+  // Explicit project/target commands stay compatible. Never redirect a
+  // named model or a write delegation to the single-engine prototype.
+  const chatBackend = () => process.env.EVIDENT_CHAT_BACKEND === 'openmaus' &&
+    process.env.EVIDENT_OPENMAUS_ENGINE === 'mock' ? 'openmaus' : 'legacy'
+  write('room check', {}, '用隔离数据验证完整 OpenMaus 服务、配对、群聊与重启恢复，不请求模型。', async ctx => {
+    if (!ctx.opts.apply) return preview({ backend:'openmaus', scope:'synthetic' })
+    return applied(await require('../desktop/openmaus-check.cjs').checkWorkspace())
+  }, { global:true, noDb:true })
+  write('room serve', {}, '以前台方式启动完整 OpenMaus 工作区，终端显示两分钟有效的本机配对链接。', async ctx => {
+    if (!ctx.opts.apply) return preview({ backend:'openmaus', scope:'workspace' })
+    if (ctx.json || !process.stdout.isTTY) throw usageError('仅在交互终端显示配对链接，请移除 --json 和输出重定向')
+    return foreground(async signal => {
+      const { startService } = require('../desktop/openmaus-service.cjs')
+      const service = await startService({dir:path.join(path.dirname(ctx.db),'openmaus-workspace')})
+      try {
+        if (signal.aborted) return applied({ stopped:true })
+        const code = await service.pairCode()
+        process.stdout.write('本机登录链接，请勿转发。按 Ctrl+C 结束服务。\n' + service.origin + '/pair#code=' + encodeURIComponent(code) + '\n')
+        await Promise.race([service.closed, new Promise(resolve => {
+          if (signal.aborted) resolve()
+          else signal.addEventListener('abort',resolve,{once:true})
+        })])
+        return applied({ stopped:true })
+      } finally { await service.stop() }
+    })
+  }, { global:true, noDb:true })
+  const openMausStorePathFor = (dbPath) => path.join(path.dirname(path.resolve(dbPath)), 'openmaus-room.sqlite')
+  const turnJob = (turn) => ({
+    ...turn,
+    jobId: turn.id,
+    label: 'OpenMausBot',
+    target: 'openmaus',
+    status: turn.status === 'answered' ? 'completed'
+      : turn.status === 'cancelled' ? 'interrupted'
+      : turn.status === 'failed' ? 'failed'
+      : 'running',
+    turnStatus: turn.status,
+    rawStatus: turn.runtimeStatus,
+    error: turn.error || '',
+    result: turn.reply !== undefined ? { text: turn.reply } : undefined,
+  })
+  async function readNewRoom(ctx) {
+    if (chatBackend() === 'legacy') return null
+    const { readOpenMausState } = await import('../desktop/openmaus-room.mjs')
+    return readOpenMausState(openMausStorePathFor(ctx.db), ctx.project.id)
+  }
+  async function createNewRoom(ctx) {
+    const [{ createOpenMausRoom }, { createEngine }] = await Promise.all([
+      import('../desktop/openmaus-room.mjs'),
+      import('../desktop/openmaus-engine.mjs'),
+    ])
+    const userData = path.dirname(ctx.db)
+    return createOpenMausRoom({
+      storePath: openMausStorePathFor(ctx.db),
+      engine: createEngine({
+        userData,
+        studio: studioFor(userData),
+        fetchImpl: (url, params) => fetch(url, { ...params, redirect: 'error' }),
+      }),
+      notify: () => {},
+    })
+  }
+  function detachOpenMaus(request) {
+    return new Promise((resolve, reject) => {
+      const worker = spawn(process.execPath, [path.join(__dirname, 'openmaus-room-worker.cjs')], {
+        detached: true, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      })
+      const timer = setTimeout(() => {
+        worker.kill()
+        reject(Error('OpenMaus 聊天室未能确认启动任务'))
+      }, 15000)
+      const failed = () => {
+        clearTimeout(timer)
+        reject(Error('无法启动 OpenMaus 聊天室任务'))
+      }
+      worker.once('error', failed)
+      worker.once('exit', failed)
+      worker.once('message', (result) => {
+        clearTimeout(timer)
+        worker.unref()
+        if (result?.jobId) resolve({ jobId: result.jobId, pid: worker.pid })
+        else reject(Error(result?.error || 'OpenMaus 聊天室未能接受任务'))
+      })
+      worker.send(request, (error) => { if (error) failed() })
+    })
+  }
   function roomModelList(ctx) {
     const userData = path.dirname(ctx.db)
     const availability = createProviders({ userData }).status(ctx.store.pref('model-room-grok'))
     const connections = roomData(ctx).connections.map((row) => ({ ...row, hasKey: secrets.hasKey(userData, row.id) }))
     const local = [...localModels].map(([id, name]) => ({ id, name, available: Boolean(availability[id]) }))
-    return { local, connections, grokInfo: availability.grokInfo }
+    return {
+      local, connections, grokInfo: availability.grokInfo,
+      availability, models: modelCatalog(availability, connections), rules: MODEL_RULES,
+      budget: { configured: false, label: '未接入统一预算模块（已保留派发前预留与结束对账入口）' },
+    }
   }
 
   add('room models', {}, '查看本机模型及项目中已配置的兼容 API。', (ctx) => output(roomModelList(ctx)))
-  add('room list', { status: '状态' }, '列出聊天室任务，支持按状态筛选。', (ctx) =>
-    output({ project: ref(ctx.project), jobs: roomData(ctx).jobs.filter((job) => !ctx.opts.status || job.status === ctx.opts.status) }))
-  add('room show', { id: '!ID' }, '查看聊天室任务、模型回复及复核结果。', (ctx) =>
-    output({ job: jobOf(ctx, required(ctx.opts, 'id')) }))
-  add('room wait', { id: '!ID', timeout: '秒' }, '等待一个后台聊天室任务结束。', (ctx) => {
+  add('room status', { id: '任务ID' }, '查看聊天室总状态、阻塞/超时/待验收任务、模型规则与项目预算快照。', async (ctx) => {
+    const runtimeState = await readNewRoom(ctx)
+    const legacyJobs = roomData(ctx).jobs
+    if (runtimeState && (runtimeState.turns.length > 0 || legacyJobs.length === 0)) {
+      const turns = runtimeState.turns.map(turnJob)
+      const counts = {}
+      for (const turn of turns) counts[turn.turnStatus] = (counts[turn.turnStatus] || 0) + 1
+      const selected = ctx.opts.id ? turns.find((turn) => turn.id === ctx.opts.id) : null
+      if (ctx.opts.id && !selected) throw Error('找不到此聊天室任务')
+      const data = {
+        backend: 'openmaus',
+        runtime: runtimeState.runtime,
+        project: ref(ctx.project),
+        total: turns.length,
+        counts,
+        running: turns.filter((turn) => turn.turnStatus === 'working' || turn.turnStatus === 'queued'),
+        blocked: [],
+        failed: turns.filter((turn) => turn.turnStatus === 'failed'),
+        timeouts: [],
+        awaitingAcceptance: [],
+        staleReferences: [],
+        jobs: turns,
+        ...(selected ? { job: selected } : {}),
+      }
+      const summary = Object.entries(counts).map(([key, value]) => key + ' ' + value).join(' · ')
+      const lines = [
+        'OpenMaus 聊天室状态 · ' + ctx.project.name + ' · 共 ' + turns.length + ' 项',
+        '总状态：' + (summary || '无任务'),
+        '运行时：OpenMausBot ' + runtimeState.runtime.version + ' (' + runtimeState.runtime.sha.slice(0, 12) + ')',
+      ]
+      for (const turn of turns) lines.push((turn.turnStatus || turn.runtimeStatus) + ' · ' + turn.question.slice(0, 80) + ' [' + turn.id + ']')
+      return output(data, lines.join('\n'))
+    }
+    const data = roomData(ctx)
+    const userData = path.dirname(ctx.db)
+    const availability = createProviders({ userData }).status(ctx.store.pref('model-room-grok'))
+    const budget = createRoomBudgetReader({ db: ctx.store.db }).status(ctx.project.id)
+    const status = roomStatus({
+      project: ref(ctx.project),
+      jobs: data.jobs,
+      availability,
+      connections: data.connections,
+      budget,
+      selectedId: ctx.opts.id || '',
+    })
+    const summary = Object.keys(status.counts).filter((key) => status.counts[key])
+      .map((key) => (TASK_STATES[key] || key) + ' ' + status.counts[key]).join(' · ')
+    const lines = ['聊天室状态 · ' + ctx.project.name + ' · 共 ' + status.total + ' 项', '总状态：' + (summary || '无任务')]
+    for (const job of status.running) {
+      const left = job.remainingMs === null ? '' : ' · 剩余 ' + Math.ceil(job.remainingMs / 1000) + ' 秒'
+      lines.push('运行中 · ' + job.label + ' · ' + (job.progress?.label || job.stage) + (job.progress?.percent !== undefined ? ' ' + job.progress.percent + '%' : '') + left + ' [' + job.id + ']')
+    }
+    for (const job of status.blocked) lines.push('受阻 · ' + job.label + ' · ' + (job.errorLabel || job.errorKind || '需核对') + (job.error ? '：' + job.error : '') + ' [' + job.id + ']')
+    for (const job of status.failed) lines.push('失败 · ' + job.label + ' · ' + (job.errorLabel || '模型错误') + (job.error ? '：' + job.error : '') + ' [' + job.id + ']')
+    for (const job of status.timeouts) lines.push('超时 · ' + job.label + ' · ' + (job.deadlineAt || '') + ' [' + job.id + ']')
+    for (const job of status.awaitingAcceptance) {
+      lines.push('待核对/验收 · ' + job.label + ' · ' + (job.needsReview ? '存在需核对项' : '等待人工验收') + ' [' + job.id + ']')
+    }
+    for (const job of status.staleReferences) lines.push('引用过期 · ' + job.label + ' [' + job.id + ']')
+    lines.push('预算：' + (status.budget.label || '未配置预算限额'))
+    if (status.job) {
+      lines.push('任务 ' + status.job.id + ' · ' + status.job.taskStateLabel + ' · 底层状态 ' + status.job.rawStatus)
+      if (status.job.verification?.gaps?.length) {
+        lines.push('缺口：' + status.job.verification.gaps.map((gap) => gap.message).join('；'))
+      }
+      if (status.job.recovery?.nextStep) lines.push('安全下一步：' + status.job.recovery.nextStep)
+    }
+    return output(status, lines.join('\n'))
+  })
+  add('room list', { status: '状态' }, '列出聊天室任务，支持按状态筛选。', async (ctx) => {
+    const runtimeState = await readNewRoom(ctx)
+    const legacyJobs = roomData(ctx).jobs
+    if (runtimeState && (runtimeState.turns.length > 0 || legacyJobs.length === 0)) {
+      const turns = runtimeState.turns.map(turnJob)
+      const jobs = turns.filter((job) => !ctx.opts.status || job.status === ctx.opts.status || job.turnStatus === ctx.opts.status)
+      return output({ project: ref(ctx.project), jobs, turns: runtimeState.turns, backend: 'openmaus', runtime: runtimeState.runtime })
+    }
+    return output({ project: ref(ctx.project), jobs: legacyJobs.filter((job) => !ctx.opts.status || job.status === ctx.opts.status) })
+  })
+  add('room show', { id: '!ID' }, '查看聊天室任务、模型回复及复核结果。', async (ctx) => {
+    const id = required(ctx.opts, 'id')
+    const runtimeState = await readNewRoom(ctx)
+    if (runtimeState) {
+      const turn = runtimeState.turns.find((item) => item.id === id)
+      if (!turn) {
+        const legacyJob = roomData(ctx).jobs.find((item) => item.id === id)
+        if (legacyJob) return output({ job: legacyJob })
+        throw Error('找不到此聊天室任务')
+      }
+      return output({ job: turnJob(turn), backend: 'openmaus', runtime: runtimeState.runtime })
+    }
+    return output({ job: jobOf(ctx, id) })
+  })
+  add('room wait', { id: '!ID', timeout: '秒' }, '等待一个后台聊天室任务结束。', async (ctx) => {
     const id = required(ctx.opts, 'id')
     const seconds = Number(ctx.opts.timeout ?? 120)
     if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) throw usageError('--timeout 需要 1 至 3600 秒')
+    const runtimeState = await readNewRoom(ctx)
+    if (runtimeState) {
+      const deadline = Date.now() + seconds * 1000
+      let turn = runtimeState.turns.find((item) => item.id === id)
+      if (!turn) {
+        const legacyJob = roomData(ctx).jobs.find((item) => item.id === id)
+        if (legacyJob) {
+          let job = legacyJob
+          while (job.status === 'running' && Date.now() < deadline) {
+            await delay(250)
+            job = jobOf(ctx, id)
+          }
+          if (job.status === 'running') throw new CliError('WAIT_TIMEOUT', '等待超时', { job })
+          if (job.status === 'failed') throw new CliError('ROOM_FAILED', job.error || '聊天室任务失败', { job })
+          if (job.status === 'interrupted') throw new CliError('ROOM_CANCELLED', '聊天室任务已停止', { job })
+          return output({ job })
+        }
+        throw Error('找不到此聊天室任务')
+      }
+      while (['queued', 'working'].includes(turn.status) && Date.now() < deadline) {
+        await delay(100)
+        const next = await readNewRoom(ctx)
+        turn = next?.turns.find((item) => item.id === id)
+        if (!turn) throw Error('找不到此聊天室任务')
+      }
+      const job = turnJob(turn)
+      if (turn.status === 'cancelled') throw new CliError('ROOM_CANCELLED', '聊天室任务已停止', { job })
+      if (turn.status === 'failed') throw new CliError('ROOM_FAILED', job.error || '聊天室任务失败', { job })
+      if (turn.status !== 'answered') throw new CliError('WAIT_TIMEOUT', '等待超时', { job })
+      return output({ job, backend: 'openmaus', runtime: runtimeState.runtime })
+    }
     return foreground(async (signal) => {
       const deadline = Date.now() + seconds * 1000
       let job = jobOf(ctx, id)
@@ -227,6 +441,8 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
       }
       if (signal.aborted) throw new CliError('WAIT_INTERRUPTED', '已停止等待', { job }, 130)
       if (job.status === 'running') throw new CliError('WAIT_TIMEOUT', '等待超时', { job })
+      if (job.status === 'timeout' || job.errorKind === 'executor_timeout')
+        throw new CliError('ROOM_TIMEOUT', job.error || '聊天室任务执行超时', { job })
       if (job.status === 'failed') throw new CliError('ROOM_FAILED', job.error || '聊天室任务失败', { job })
       if (job.status === 'interrupted') throw new CliError('ROOM_CANCELLED', '聊天室任务已停止', { job })
       return output({ job })
@@ -238,6 +454,39 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
     if (stream && ctx.opts.background) throw usageError('--events 与 --background 分别用于前台和后台')
     if (!ctx.opts.apply) return preview(data)
     const request = { ...input, id: ctx.project.id }
+    if (chatBackend() !== 'legacy') {
+      if (ctx.opts.background) {
+        const { jobId, pid } = await detachOpenMaus({
+          dbPath: ctx.db,
+          projectId: ctx.project.id,
+          text: input.text,
+          target: input.target,
+          timeoutMs: input.timeoutMs || 20 * 60_000,
+        })
+        return applied({ jobId, background: true, pid, backend: 'openmaus' })
+      }
+      return foreground(async (signal) => {
+        const room = await createNewRoom(ctx)
+        try {
+          const sent = await room.handle({ id: ctx.project.id, op: 'send', text: input.text, target: input.target })
+          const jobId = sent.turnId
+          if (stream) ctx.emit('start', { jobId, backend: 'openmaus' })
+          const waited = await room.handle({
+            id: ctx.project.id,
+            op: 'wait',
+            turnId: jobId,
+            timeoutMs: input.timeoutMs || 20 * 60_000,
+          })
+          const job = turnJob(waited.turn)
+          if (stream) ctx.emit('progress', { job })
+          if (job.turnStatus === 'cancelled') throw new CliError('ROOM_CANCELLED', '聊天室任务已停止', { job }, signal.aborted ? 130 : 1)
+          if (job.turnStatus === 'failed') throw new CliError('ROOM_FAILED', job.error || '聊天室任务失败', { job })
+          return applied({ jobId, job, backend: 'openmaus' })
+        } finally {
+          room.dispose()
+        }
+      })
+    }
     if (ctx.opts.background) {
       const jobId = await detach(ctx.db, request)
       return applied({ jobId, background: true })
@@ -259,6 +508,8 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
         if (stream) ctx.emit('start', { jobId })
         const job = await room.wait(request.id, jobId)
         if (job.status === 'interrupted') throw new CliError('ROOM_CANCELLED', '聊天室任务已停止', { job }, signal.aborted ? 130 : 1)
+        if (job.status === 'timeout' || job.errorKind === 'executor_timeout')
+          throw new CliError('ROOM_TIMEOUT', job.error || '聊天室任务执行超时', { job })
         if (job.status !== 'completed') throw new CliError('ROOM_FAILED', job.error || '聊天室任务失败', { job })
         return applied({ jobId, job })
       } finally {
@@ -270,12 +521,19 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
   write('room send', {
     ...messageArgs, target: '!模型ID', cwd: '目录', write: true, 'command-dsh': true, 'dsh-write': true, review: 'off|medium|auto',
     reference: '任务ID', part: 'result|medium|high', 'include-reference-task': true, events: true, background: true,
+    timeout: '秒', lock: true, 'allow-escalation': true,
   }, '向聊天室派发独立任务，可引用其他模型的答复或后台并行运行。', (ctx) => {
     const { opts } = ctx
     const target = required(opts, 'target')
-    const { local, connections } = roomModelList(ctx)
-    const model = find([...local, ...connections], target, '模型')
-    if (model.available === false) throw Error('此本机模型尚未配置')
+    let model = { id: 'auto', name: '自动推荐' }
+    if (target === 'auto') {
+      if (opts.cwd || opts.write || opts['command-dsh'] || opts['dsh-write'])
+        throw usageError('自动选择模型时不支持指定目录、写入或指挥 DSH')
+    } else {
+      const { local, connections } = roomModelList(ctx)
+      model = find([...local, ...connections], target, '模型')
+      if (model.available === false) throw Error('此本机模型尚未配置')
+    }
     const text = getText(opts, 10000)
     const directory = opts.cwd ? fs.realpathSync(opts.cwd) : ''
     if (directory && (!localModels.has(target) || !fs.statSync(directory).isDirectory()))
@@ -287,24 +545,46 @@ module.exports = ({ add, write, CliError, required, usageError, find, taskOf, fi
     if (opts['command-dsh'] && !directory) throw usageError('--command-dsh 需要明确的 --cwd')
     const reviewMode = choose(opts.review, ['off', 'medium', 'auto'], 'review', 'off')
     if (target !== 'dsh' && reviewMode !== 'off') throw usageError('自动复核适用于 DSH')
+    let timeoutMs
+    if (opts.timeout !== undefined) {
+      const seconds = Number(opts.timeout)
+      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 1800)
+        throw usageError('--timeout 需要 1 至 1800 秒')
+      timeoutMs = seconds * 1000
+    }
     const referenceId = opts.reference
     const referencePart = choose(opts.part, ['result', 'medium', 'high'], 'part', 'result')
     if (!referenceId && (opts.part || opts['include-reference-task'])) throw usageError('引用设置需要 --reference')
     if (referenceId && !jobOf(ctx, referenceId)[referencePart]?.text) throw Error('未找到被引用的回复')
     const input = { op: 'send', target, text, directory, write: Boolean(opts.write), commandDsh: Boolean(opts['command-dsh']),
       dshWrite: Boolean(opts['dsh-write']), reviewMode, referenceId,
-      referencePart, includeReferenceTask: Boolean(opts['include-reference-task']) }
+      referencePart, includeReferenceTask: Boolean(opts['include-reference-task']),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      lockModel: Boolean(opts.lock), authorizeEscalation: Boolean(opts['allow-escalation']) }
     return runRoom(ctx, input, { project: ref(ctx.project), ...input, model })
   })
 
   write('room review', { id: '!任务ID', effort: '!medium|high', events: true, background: true },
     '发起 DSH 结果的 Medium 或 High 复核。', (ctx) => {
+      if (chatBackend() !== 'legacy') throw Error('OpenMaus 聊天室不提供旧版复核操作；旧版路径可用 EVIDENT_CHAT_BACKEND=legacy 回退')
       const job = jobOf(ctx, required(ctx.opts, 'id'))
       const effort = choose(required(ctx.opts, 'effort'), ['medium', 'high'], 'effort')
       return runRoom(ctx, { op: 'review', jobId: job.id, effort }, { jobId: job.id, effort, target: job.target, directory: job.directory })
     })
   write('room stop', { id: '!任务ID' }, '停止单个聊天室任务，保留已保存的回复。', async (ctx) => {
-    const job = jobOf(ctx, required(ctx.opts, 'id'))
+    const id = required(ctx.opts, 'id')
+    const runtimeState = await readNewRoom(ctx)
+    if (runtimeState && runtimeState.turns.some((item) => item.id === id)) {
+      const turn = runtimeState.turns.find((item) => item.id === id)
+      if (!turn) throw Error('找不到此聊天室任务')
+      if (!ctx.opts.apply) return preview({ jobId: turn.id, status: turn.runtimeStatus, backend: 'openmaus' })
+      if (!['queued', 'working'].includes(turn.status)) throw Error('此任务已结束')
+      const { cancelOpenMausTurn } = await import('../desktop/openmaus-room.mjs')
+      const after = await cancelOpenMausTurn(openMausStorePathFor(ctx.db), ctx.project.id, id)
+      if (!after) throw Error('找不到此聊天室任务')
+      return applied({ jobId: id, stopped: after.runtimeStatus === 'cancelled', status: after.runtimeStatus, job: turnJob(after), backend: 'openmaus' })
+    }
+    const job = jobOf(ctx, id)
     if (!ctx.opts.apply) return preview({ jobId: job.id, status: job.status })
     const result = await roomFor(ctx.openWrite(), ctx.db).handle({ id: ctx.project.id, op: 'stop', jobId: job.id })
     if (!result.stopped) throw Error('此任务已结束')

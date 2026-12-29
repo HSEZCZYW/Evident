@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Codex 会话统计</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="browser-bridge.js"></script>
+  <script defer src="panel.js"></script>
+</head>
+<body>
+  <header class="titlebar">
+    <span class="brand" aria-hidden="true"><i></i><i></i><i></i></span>
+    <h1>Codex 会话统计</h1>
+    <div class="window-actions">
+      <button id="pin" type="button" class="quiet" aria-pressed="false" title="窗口置顶">置顶</button>
+      <button id="compact" type="button" class="quiet" aria-expanded="true" aria-controls="details">收起</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="session-row">
+      <span class="session-scope">当前会话</span>
+      <div class="picker">
+        <select id="thread" aria-label="选择 Codex 会话"><option value="">跟随最近会话</option></select>
+      </div>
+      <span id="model" class="model" hidden></span>
+      <span id="feed" class="feed" role="status"><i aria-hidden="true"></i><span id="feed-label">载入中</span></span>
+    </div>
+
+    <div class="metrics" role="tablist" aria-label="统计分类">
+      <button id="tab-activity" class="metric activity" type="button" role="tab" aria-selected="true" aria-controls="activity">
+        <span class="metric-label"><i class="signal" aria-hidden="true"></i>会话</span>
+        <strong id="activity-main">—</strong>
+        <span class="metric-extra" id="activity-extra">等待轮次</span>
+      </button>
+      <button id="tab-tokens" class="metric tokens" type="button" role="tab" aria-selected="false" aria-controls="tokens" tabindex="-1">
+        <span class="metric-label"><i class="stack" aria-hidden="true"></i>Token 用量</span>
+        <strong id="tokens-main">—</strong>
+        <span class="metric-extra" id="tokens-extra">等待 Token 记录</span>
+      </button>
+      <button id="tab-context" class="metric context" type="button" role="tab" aria-selected="false" aria-controls="context" tabindex="-1">
+        <span class="metric-label"><i class="ring" aria-hidden="true"></i>上下文</span>
+        <strong id="context-main">—</strong>
+        <span class="metric-extra" id="context-extra">等待窗口记录</span>
+      </button>
+    </div>
+
+    <div id="details" class="details">
+      <section id="activity" role="tabpanel" aria-labelledby="tab-activity" tabindex="0">
+        <div class="detail-top"><h2>轮次与耗时</h2><span id="round-status">—</span></div>
+        <dl class="detail-grid">
+          <div><dt>已结束轮次耗时</dt><dd id="wall">—</dd></div>
+          <div><dt>已记录工具用时</dt><dd id="tools">—</dd></div>
+          <div><dt>非工具耗时 <small>估算</small></dt><dd id="non-tool">—</dd></div>
+          <div><dt>每轮首 Token 平均</dt><dd id="ttft">—</dd></div>
+          <div><dt>输出速率 <small>估算</small></dt><dd id="tps">—</dd></div>
+          <div><dt>首 Token 样本</dt><dd id="ttft-samples">—</dd></div>
+        </dl>
+        <p class="note">一步对应一次有用量记录的模型请求。并行工具用时合并计算。</p>
+      </section>
+
+      <section id="tokens" role="tabpanel" aria-labelledby="tab-tokens" tabindex="0" hidden>
+        <div class="detail-top"><h2>累计 Token</h2><span id="token-total">—</span></div>
+        <dl class="detail-grid">
+          <div><dt>总输入</dt><dd id="input">—</dd></div>
+          <div><dt>总输出</dt><dd id="output">—</dd></div>
+          <div><dt>缓存读取</dt><dd id="cached">—</dd></div>
+          <div><dt>推理输出</dt><dd id="reasoning">—</dd></div>
+          <div><dt>未缓存输入</dt><dd id="uncached">—</dd></div>
+          <div><dt>缓存命中率</dt><dd id="cache-rate">—</dd></div>
+        </dl>
+        <p class="note">命中率 = 缓存读取 ÷ 总输入。推理输出包含在总输出内。</p>
+      </section>
+
+      <section id="context" role="tabpanel" aria-labelledby="tab-context" tabindex="0" hidden>
+        <div class="detail-top"><h2>上下文窗口</h2><span id="context-basis">最近记录</span></div>
+        <meter id="context-bar" min="0" max="1" value="0" aria-label="上下文已用比例"></meter>
+        <dl class="detail-grid context-grid">
+          <div><dt>已用</dt><dd id="context-used">—</dd></div>
+          <div><dt>窗口上限</dt><dd id="context-window">—</dd></div>
+          <div><dt>记录中的输入</dt><dd id="context-input">—</dd></div>
+          <div><dt>记录中的输出</dt><dd id="context-output">—</dd></div>
+        </dl>
+        <p class="note">本地用量记录未提供系统提示词、工具定义和对话的分项。</p>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { EventEmitter } = require('node:events')
-const { createLocalUsage, validateReport } = require('../desktop/local-usage.cjs')
+const { createLocalUsage, validateReport, defaultRoot } = require('../desktop/local-usage.cjs')
 
 function fixtureReport() {
   return {
@@ -114,6 +114,18 @@ function tempRoot(t) {
   return root
 }
 
+test('default root prefers a candidate that already has a daily snapshot', (t) => {
+  const root = tempRoot(t)
+  const previous = process.env.EVIDENT_CCUSAGE_ROOT
+  t.after(() => {
+    if (previous == null) delete process.env.EVIDENT_CCUSAGE_ROOT
+    else process.env.EVIDENT_CCUSAGE_ROOT = previous
+  })
+  fs.writeFileSync(path.join(root, 'reports', 'daily-latest.json'), JSON.stringify(fixtureReport()), 'utf8')
+  process.env.EVIDENT_CCUSAGE_ROOT = root
+  assert.equal(defaultRoot(), root)
+})
+
 test('missing snapshot is reported without inventing zero usage', (t) => {
   const root = tempRoot(t)
   const usage = createLocalUsage({ root })
@@ -140,7 +152,33 @@ test('ready snapshot keeps report totals and does not require summary', (t) => {
   assert.equal(snap.report.totals.totalTokens, 120)
   assert.equal(snap.report.totals.totalCost, 1.9)
   assert.equal(snap.report.daily.length, 2)
+  assert.equal(snap.accountUsage, null)
   validateReport(snap.report)
+})
+
+test('account usage snapshot stays separate from local CLI totals', (t) => {
+  const root = tempRoot(t)
+  const report = fixtureReport()
+  fs.writeFileSync(path.join(root, 'reports', 'daily-latest.json'), JSON.stringify(report), 'utf8')
+  fs.writeFileSync(
+    path.join(root, 'reports', 'grok-account-usage.json'),
+    JSON.stringify({
+      timezone: 'UTC',
+      totalTokens: 92600000,
+      includedTokens: 92600000,
+      creditUsd: 0,
+      weeklyIncludedPercent: 46,
+      range: { start: '2026-12-01', end: '2026-12-27' },
+      daily: [{ period: '2026-12-27', totalTokens: 30000000, product: 'Grok Build' }],
+    }),
+    'utf8',
+  )
+  const snap = createLocalUsage({ root }).snapshot()
+  assert.equal(snap.report.totals.totalTokens, 120)
+  assert.equal(snap.accountUsage.totalTokens, 92600000)
+  assert.equal(snap.accountUsage.timezone, 'UTC')
+  assert.equal(snap.accountUsage.daily[0].period, '2026-12-27')
+  assert.equal(snap.accountUsage.displayTotal, '')
 })
 
 test('view helpers do not double-count daily totals and agent rows', async () => {

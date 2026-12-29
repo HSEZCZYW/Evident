@@ -3,8 +3,10 @@ import { ChevronDown, ChevronRight, Folder, History, MessageCircle, MessagesSqua
 import { Button, date, Empty, Head, invoke, useApp } from './ui'
 import { MarkdownMessage } from './agent/MarkdownMessage'
 import { ChatIdentity, profileText } from './ChatIdentity'
+import { ReplyBody } from './ReplyBody'
 import general from '../desktop/chat-scope.json'
 import './conversation-history.css'
+import './reply-body.css'
 
 const SOURCE = { chat: '研究助手', room: '聊天室' }
 const STATUS = {
@@ -15,13 +17,27 @@ const STATUS = {
 const VERDICT = { pass: '通过', issues: '发现问题', inconclusive: '证据不足', escalate: '需要深入复核' }
 const keyFor = (row) => row.source + ':' + row.id
 
-function Message({ role, meta, fallback, content, time, status, tools = [], prefix, truncated }) {
+function truncationNotice(truncated, truncation, text) {
+  if (!truncated) return ''
+  if (truncation?.reason === 'dsh_answer_truncated') {
+    return `此回复已截断（DSH 上游自报）：已保留 ${truncation.retainedLength ?? String(text || '').length} 字，`
+      + (Number.isFinite(truncation.omittedLength) ? `省略 ${truncation.omittedLength} 字` : '后续内容被上游省略')
+      + '；证据不完整。'
+  }
+  if (truncation && Number.isFinite(truncation.retainedLength) && Number.isFinite(truncation.omittedLength)) {
+    return `此回复已截断：已保留 ${truncation.retainedLength} 字，省略 ${truncation.omittedLength} 字（上限 ${truncation.limit} 字）；证据不完整。`
+  }
+  return '此回复已截断，证据不完整。'
+}
+
+function Message({ role, meta, fallback, content, time, status, tools = [], prefix, truncated, truncation, missing }) {
   return (
     <article className={'conversation-message ' + role}>
       <ChatIdentity meta={meta} user={role === 'user'} fallback={fallback} prefix={prefix} time={meta?.finished || time} />
-      {content && (role === 'user' ? <p>{content}</p> : <MarkdownMessage text={content} />)}
+      {content && (role === 'user' ? <p>{content}</p> : <ReplyBody text={content} truncated={Boolean(truncated)} />)}
+      {missing && <small className="conversation-missing">{missing}</small>}
       {status && status !== 'done' && <small>{STATUS[status] || status}</small>}
-      {truncated && <small>此回复已截断</small>}
+      {truncated && <small className="model-room-warning">{truncationNotice(truncated, truncation, content)}</small>}
       {tools.map((tool) => tool && (
         <details className="conversation-tool" key={tool.id}>
           <summary>{tool.title || tool.name} · {STATUS[tool.status] || tool.status}</summary>
@@ -51,8 +67,13 @@ function Transcript({ detail, select }) {
         const reply = job[part]
         if (!reply) return null
         return <Message key={part} role="assistant" meta={reply.meta} fallback={part === 'result' ? job.label : 'Codex · ' + part + ' 复核'}
-          content={reply.text} truncated={reply.truncated} status={VERDICT[reply.verdict]} />
+          content={reply.text} truncated={reply.truncated} truncation={reply.truncation} status={VERDICT[reply.verdict]}
+          missing={!reply.text ? '缺少回复正文：此记录未保存回复全文，无法恢复。' : ''} />
       })}
+      {job.status !== 'running' && !job.result?.text && (
+        <Message role="assistant" meta={job.meta} fallback={job.label}
+          missing={job.result ? '模型回复为空，未保存可显示正文。' : '缺少回复正文：此记录未保存模型回复全文，无法恢复。'} />
+      )}
       {job.status !== 'completed' && <Message role="assistant" meta={job.stageMeta || job.meta} fallback={job.label}
         status={job.error || STATUS[job.status]} time={job.updated || job.created} />}
     </>
@@ -181,6 +202,11 @@ export function ConversationHistory() {
                   <Button onClick={() => open(openHistoryRoom(project, id))}>在聊天室打开</Button>}
               </header>
               <div className="conversation-transcript" key={keyFor(current)}>
+                {detail.truncated && (
+                  <p className="conversation-missing" role="status">
+                    会话记录超出展示上限，较早的 {detail.messages?.length ? '消息' : '记录'}已省略。
+                  </p>
+                )}
                 <Transcript detail={detail} select={(key) => { setQuery(''); setSelection(key) }} />
               </div>
             </>

@@ -12,7 +12,13 @@ const { createRoom } = require('../desktop/model-room.cjs')
 const secrets = require('../desktop/agent/secrets.cjs')
 
 async function run() {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-room-desktop-'))
+  const providedWork = process.env.EVIDENT_TEST_DIR
+  const work = providedWork
+    ? path.resolve(providedWork)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'evident-room-desktop-'))
+  fs.mkdirSync(work, { recursive: true })
+  const childTmp = path.join(work, 'tmp')
+  fs.mkdirSync(childTmp, { recursive: true })
   const calls = []
   const token = 'synthetic-room-credential'
   const server = http.createServer(async (req, res) => {
@@ -43,10 +49,20 @@ async function run() {
     const packaged = process.env.EVIDENT_TEST_EXE
     app = await _electron.launch({
       executablePath: packaged || require('electron'), args: packaged ? [] : ['.'],
-      env: { ...process.env, EVIDENT_TEST_DIR: work, EVIDENT_HEADLESS: '1' }, timeout: 25000,
+      env: {
+        ...process.env,
+        EVIDENT_TEST_DIR: work,
+        EVIDENT_DB: process.env.EVIDENT_DB || path.join(work, 'research.sqlite'),
+        TMP: childTmp,
+        TEMP: childTmp,
+        EVIDENT_HEADLESS: process.env.EVIDENT_HEADLESS || '1',
+      }, timeout: 25000,
     })
     const page = await app.firstWindow()
     page.setDefaultTimeout(12000)
+    // This acceptance driver targets the retained legacy ModelRoom UI.
+    await page.addInitScript(() => { try { localStorage.setItem('evidentChatRoom', 'legacy') } catch {} })
+    await page.reload()
     await page.locator('.project-tree [data-page="model-room"]').click()
     const panel = page.locator('section.model-room')
     const select = panel.getByLabel('发送给', { exact: true })
@@ -85,7 +101,7 @@ async function run() {
     if (app) await app.close()
     server.closeAllConnections()
     server.close()
-    fs.rmSync(work, { recursive: true, force: true, maxRetries: 4 })
+    if (!providedWork) fs.rmSync(work, { recursive: true, force: true, maxRetries: 4 })
   }
 }
 

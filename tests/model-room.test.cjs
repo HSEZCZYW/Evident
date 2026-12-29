@@ -7,7 +7,7 @@ const os = require('node:os')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 const { setImmediate } = require('node:timers/promises')
-const { createRoom, readRoom, apiEndpoint, clipMiddle, parseDshDispatch } = require('../desktop/model-room.cjs')
+const { createRoom, readRoom, apiEndpoint, clipMiddle, parseDshDispatch, RESULT_LIMIT } = require('../desktop/model-room.cjs')
 const { dshResult, codexResult, parseReview, createProviders, grokStatus } = require('../desktop/room-providers.cjs')
 
 test('Grok discovery is offline and a simulated CLI only receives the requested read-only task', async (t) => {
@@ -286,7 +286,7 @@ test('process completion stays separate from manual task acceptance and flags re
   const { room, open, options } = fixture(t, {
     async dispatch(job) {
       if (job.text === 'Tools') return { text: 'DSH result', toolErrors: 2 }
-      if (job.text === 'Long') return { text: 'L'.repeat(17000) }
+      if (job.text === 'Long') return { text: 'L'.repeat(RESULT_LIMIT + 5000) }
       return { text: 'DSH result' }
     },
     async review(job) {
@@ -396,7 +396,7 @@ test('long replies and quotes keep both ends, disclose incomplete sources, and n
     async dispatch(job) {
       if (job.text === taskText) return { text: sourceText }
       if (job.text === 'long-result') {
-        return { text: 'REPLY-HEAD|' + 'r'.repeat(17000) + '|REPLY-TAIL' }
+        return { text: 'REPLY-HEAD|' + 'r'.repeat(RESULT_LIMIT) + '|REPLY-TAIL' }
       }
       return { text: 'handoff reply' }
     },
@@ -455,7 +455,7 @@ test('long replies and quotes keep both ends, disclose incomplete sources, and n
 
   const longJob = state.jobs.find((job) => job.id === longSend.jobId)
   assert.equal(longJob.result.truncated, true)
-  assert.ok(longJob.result.text.length <= 16000)
+  assert.ok(longJob.result.text.length <= RESULT_LIMIT)
   assert.ok(longJob.result.text.startsWith('REPLY-HEAD|'))
   assert.ok(longJob.result.text.endsWith('|REPLY-TAIL'))
   assert.match(longJob.result.text, /截断/)
@@ -552,31 +552,228 @@ test('Grok stays read-only unless write or DeepSeek command is explicitly author
   const seen = []
   const providers = createProviders({
     userData: root,
-    runGrok: async (_bin, argv) => {
+    runGrok: async (_bin, argv, { cwd }) => {
+      const promptFile = argv[argv.indexOf('--prompt-file') + 1]
       seen.push({
+        argv,
+        cwd,
+        mode: argv[argv.indexOf('--permission-mode') + 1],
         tools: argv[argv.indexOf('--tools') + 1],
+        disallowed: argv[argv.indexOf('--disallowed-tools') + 1],
         turns: argv[argv.indexOf('--max-turns') + 1],
-        prompt: fs.readFileSync(argv[argv.indexOf('--prompt-file') + 1], 'utf8'),
+        promptFile,
+        prompt: fs.readFileSync(promptFile, 'utf8'),
+        allows: argv.flatMap((arg, index) => (arg === '--allow' ? [argv[index + 1]] : [])),
       })
       return { code: 0, stdout: JSON.stringify({ text: 'OK', sessionId: 'mock' }) }
     },
   })
-  await providers.dispatch({ target: 'grok', text: 'read only' }, { grokPath: cli, signal: new AbortController().signal })
-  await providers.dispatch(
-    { target: 'grok', text: 'edit files', write: true, commandDsh: true },
-    { grokPath: cli, signal: new AbortController().signal },
-  )
+  const signal = new AbortController().signal
+  await providers.dispatch({ target: 'grok', text: 'read only' }, { grokPath: cli, signal })
+  assert.equal(seen[0].mode, 'dontAsk')
   assert.equal(seen[0].tools, 'read_file,grep,list_dir')
   assert.equal(seen[0].turns, '4')
   assert.equal(seen[0].prompt, 'read only')
-  assert.equal(seen[1].tools, 'read_file,grep,list_dir,write,search_replace')
+  assert.deepEqual(seen[0].allows, [])
+  assert.equal(seen[0].argv.includes('--allow'), false)
+
+  await providers.dispatch(
+    { target: 'grok', text: 'command only', commandDsh: true },
+    { grokPath: cli, signal },
+  )
+  assert.equal(seen[1].mode, 'dontAsk')
+  assert.equal(seen[1].tools, 'read_file,grep,list_dir')
+  assert.deepEqual(seen[1].allows, [])
   assert.equal(seen[1].turns, '8')
   assert.match(seen[1].prompt, /指挥 DeepSeek/)
+  assert.match(seen[1].prompt, /```evident-dsh/)
+
+  await assert.rejects(
+    providers.dispatch(
+      { target: 'grok', text: 'edit files', write: true },
+      { grokPath: cli, signal },
+    ),
+    /授权 Grok 写入前请选择工作目录/,
+  )
+  assert.equal(seen.length, 2)
+  await assert.rejects(
+    providers.dispatch(
+      { target: 'grok', text: 'edit files', write: true, directory: cli },
+      { grokPath: cli, signal },
+    ),
+    /授权 Grok 写入前请选择工作目录/,
+  )
+  assert.equal(seen.length, 2)
+
+  await providers.dispatch(
+    { target: 'grok', text: 'edit files', write: true, commandDsh: true, directory: root },
+    { grokPath: cli, signal },
+  )
+  const written = seen[2]
+  assert.equal(written.mode, 'acceptEdits')
+  assert.deepEqual(written.allows, ['Write'])
+  assert.equal(written.argv.filter((arg) => arg === '--allow').length, 1)
+  assert.equal(written.argv[written.argv.indexOf('--allow') + 1], 'Write')
+  assert.equal(written.tools, 'read_file,grep,list_dir,write,search_replace')
+  assert.equal(written.disallowed, 'list_mcp_resources,read_mcp_resource,call_mcp_tool')
+  assert.equal(written.cwd, root)
+  assert.equal(written.turns, '8')
+  assert.equal(written.argv.includes('--add-dir'), false)
+  assert.equal(written.argv.includes('shell'), false)
+  assert.equal(written.argv.includes('bash'), false)
+  assert.equal(written.argv.some((arg) => /bypassPermissions/i.test(arg)), false)
+  assert.equal(written.promptFile.startsWith(root + path.sep), false)
+  assert.equal(fs.existsSync(written.promptFile), false)
+  assert.match(written.prompt, /指挥 DeepSeek/)
   assert.deepEqual(parseDshDispatch('no block'), null)
   assert.deepEqual(parseDshDispatch('```evident-dsh\n{"text":"Do the work","write":true}\n```'), {
     text: 'Do the work',
     write: true,
   })
+})
+
+test('Grok rejects JSON error flags and aggregates modelUsage without inventing fields', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evident-grok-usage-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const cli = path.join(root, process.platform === 'win32' ? 'grok.exe' : 'grok')
+  fs.writeFileSync(cli, '')
+  const responses = []
+  const providers = createProviders({
+    userData: root,
+    runGrok: async () => {
+      const next = responses.shift()
+      assert.ok(next, 'unexpected Grok call')
+      return next
+    },
+  })
+  const signal = new AbortController().signal
+  const dispatch = (extra = {}) =>
+    providers.dispatch({ target: 'grok', text: 'usage', ...extra }, { grokPath: cli, signal })
+  const json = (payload, code = 0) => ({ code, stdout: JSON.stringify(payload) })
+
+  responses.push(json({ text: 'must fail', is_error: true }))
+  await assert.rejects(dispatch(), (error) => {
+    assert.match(error.message, /^Grok 执行失败/)
+    return true
+  })
+  responses.push(json({ text: 'must fail', isError: true, error: { code: 'NO_SERIALIZE' } }))
+  await assert.rejects(dispatch(), (error) => {
+    assert.match(error.message, /^Grok 执行失败/)
+    assert.equal(error.message.includes('NO_SERIALIZE'), false)
+    assert.equal(error.message.includes('[object Object]'), false)
+    return true
+  })
+  responses.push(json({ text: 'must fail', is_error: true, message: 'x'.repeat(250) }))
+  await assert.rejects(dispatch(), (error) => {
+    assert.match(error.message, /^Grok 执行失败\n/)
+    assert.equal(error.message.includes('x'.repeat(201)), false)
+    assert.ok(error.message.length <= 'Grok 执行失败\n'.length + 200)
+    return true
+  })
+  responses.push(json({ text: 'must fail' }, 1))
+  await assert.rejects(dispatch(), (error) => {
+    assert.equal(
+      error.message,
+      'Grok Build 未返回可用答复，请先在官方 CLI 登录并检查订阅额度',
+    )
+    return true
+  })
+
+  responses.push(
+    json({
+      text: 'OK false',
+      is_error: false,
+      sessionId: 'mock',
+      modelUsage: { 'demo-grok': {} },
+      reasoningEffort: 'high',
+    }),
+  )
+  assert.deepEqual(await dispatch(), {
+    text: 'OK false',
+    session: 'mock',
+    reportedModel: 'demo-grok',
+    reportedEffort: 'high',
+  })
+
+  responses.push(
+    json({
+      text: 'mapped',
+      modelUsage: {
+        'demo-grok': {
+          inputTokens: 10,
+          outputTokens: 4,
+          cacheReadTokens: 2,
+          cacheCreationTokens: 1,
+        },
+      },
+    }),
+  )
+  const mapped = await dispatch()
+  assert.deepEqual(mapped.usage, {
+    promptTokens: 10,
+    completionTokens: 4,
+    cacheReadTokens: 2,
+    cacheCreationTokens: 1,
+    totalTokens: 14,
+    estimated: false,
+  })
+  assert.equal(mapped.reportedModel, 'demo-grok')
+
+  responses.push(json({ text: 'aliases', modelUsage: { 'demo-grok': {
+    prompt_tokens: 3,
+    completion_tokens: 2,
+    cache_read_input_tokens: 1,
+    cache_creation_input_tokens: 2,
+  } } }))
+  assert.deepEqual((await dispatch()).usage, {
+    promptTokens: 3,
+    completionTokens: 2,
+    cacheReadTokens: 1,
+    cacheCreationTokens: 2,
+    totalTokens: 5,
+    estimated: false,
+  })
+
+  responses.push(json({ text: 'total only', modelUsage: { 'demo-grok': { total_tokens: 9 } } }))
+  assert.deepEqual((await dispatch()).usage, { totalTokens: 9, estimated: false })
+
+  responses.push(json({ text: 'input only', modelUsage: { 'demo-grok': { inputTokens: 7 } } }))
+  const inputOnly = await dispatch()
+  assert.deepEqual(inputOnly.usage, { promptTokens: 7, estimated: false })
+  assert.equal('completionTokens' in inputOnly.usage, false)
+  assert.equal('totalTokens' in inputOnly.usage, false)
+
+  responses.push(
+    json({ text: 'zero', modelUsage: { 'demo-grok': { inputTokens: 0, outputTokens: 0 } } }),
+  )
+  assert.deepEqual((await dispatch()).usage, {
+    promptTokens: 0,
+    completionTokens: 0,
+    totalTokens: 0,
+    estimated: false,
+  })
+
+  responses.push(
+    json({
+      text: 'two models',
+      sessionId: 'mock',
+      modelUsage: {
+        'model-a': { inputTokens: 10, outputTokens: 3, cacheReadTokens: 1 },
+        'model-b': { inputTokens: 5, outputTokens: 2, cacheReadTokens: 4 },
+      },
+    }),
+  )
+  const two = await dispatch()
+  assert.deepEqual(two.usage, {
+    promptTokens: 15,
+    completionTokens: 5,
+    cacheReadTokens: 5,
+    totalTokens: 20,
+    estimated: false,
+  })
+  assert.equal('reportedModel' in two, false)
+  assert.equal(two.text, 'two models')
+  assert.equal(two.session, 'mock')
 })
 
 test('authorized Grok replies can dispatch DSH, but model text alone cannot grant write', async (t) => {

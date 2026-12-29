@@ -1,8 +1,12 @@
 node_modules/
 dist/
+!vendor/openmaus/dist/
+!vendor/openmaus/dist/runtime.mjs
 release/
 release-*/
 .local/
+/build/openmaus/
+/build/openmaus-stage-*/
 .audit/
 /.cursor/skills/
 backups/

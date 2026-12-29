@@ -32,7 +32,9 @@ function formatCost(value, known = true) {
 }
 
 function formatShare(value) {
-  return ((Number(value) || 0) * 100).toFixed(1) + '%'
+  const pct = (Number(value) || 0) * 100
+  if (pct > 0 && pct < 0.1) return pct.toFixed(3) + '%'
+  return pct.toFixed(1) + '%'
 }
 
 function formatTime(value) {
@@ -277,7 +279,7 @@ export function LocalUsage() {
 
   return (
     <div className="local-usage">
-      <Head title="本机模型用量" subtitle="本机 Claude Code、Codex、DeepSeek Harness、Grok 的历史用量">
+      <Head title="本机模型用量" subtitle="本机 Claude Code、Codex、DeepSeek Harness、Grok CLI 的历史用量">
         <Button onClick={reload} disabled={loading || refreshing}>
           重新读取
         </Button>
@@ -299,6 +301,89 @@ export function LocalUsage() {
           <p>{error}</p>
         </div>
       )}
+
+      <section className="box usage-account">
+        <div className="between">
+          <h2>Grok Build 账户用量</h2>
+          <small>与 grok.com 用量页同一口径 · UTC · 不并入下方本机合计</small>
+        </div>
+        {payload.accountUsage ? (
+          <>
+            <div className="usage-kpis">
+              <section className="usage-kpi">
+                <small>账户总 Token</small>
+                <b title={full.format(payload.accountUsage.totalTokens)}>
+                  {payload.accountUsage.displayTotal || compact.format(payload.accountUsage.totalTokens)}
+                </b>
+                <span>{full.format(payload.accountUsage.totalTokens)}</span>
+              </section>
+              <section className="usage-kpi">
+                <small>Included</small>
+                <b>
+                  {payload.accountUsage.includedTokens == null
+                    ? '未知'
+                    : payload.accountUsage.displayTotal || compact.format(payload.accountUsage.includedTokens)}
+                </b>
+                <span>订阅内用量，不是 API 标价估算</span>
+              </section>
+              <section className="usage-kpi">
+                <small>Credit usage</small>
+                <b>
+                  {payload.accountUsage.creditUsd == null
+                    ? '未知'
+                    : usd.format(payload.accountUsage.creditUsd) + ' USD'}
+                </b>
+                <span>网页显示的额外额度消耗</span>
+              </section>
+              <section className="usage-kpi">
+                <small>本周 Included</small>
+                <b>
+                  {payload.accountUsage.weeklyIncludedPercent == null
+                    ? '未知'
+                    : payload.accountUsage.weeklyIncludedPercent.toFixed(0) + '%'}
+                </b>
+                <span>
+                  {payload.accountUsage.range?.start || '—'} 至 {payload.accountUsage.range?.end || '—'} ·{' '}
+                  {payload.accountUsage.timezone}
+                </span>
+              </section>
+            </div>
+            {!!payload.accountUsage.daily?.length && (
+              <div className="scroll">
+                <table className="usage-table">
+                  <thead>
+                    <tr>
+                      <th>日期（{payload.accountUsage.timezone}）</th>
+                      <th>产品</th>
+                      <th className="num">Token</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {payload.accountUsage.daily.map((row) => (
+                      <tr key={row.period + row.product}>
+                        <td>{row.period}</td>
+                        <td>{row.product}</td>
+                        <td className="num">{full.format(row.totalTokens)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p className="usage-note">
+              {payload.accountUsage.sourceNote ||
+                `这是 Grok Build 账户侧用量，日期按 ${payload.accountUsage.timezone} 划分。下方合计仍只含本机 CLI 日志，两边不要相加。`}
+            </p>
+          </>
+        ) : (
+          <div className="usage-account-empty">
+            <b>尚未导入网页上的 Grok Build 用量</b>
+            <p>
+              网页显示的是账户 Included Token，例如 92.6M。下方 Grok CLI 只统计本机完成的 CLI 回合，所以会对不上。账户用量不会并进本机合计。
+            </p>
+          </div>
+        )}
+      </section>
 
       <div className="usage-kpis">
         <section className="box usage-kpi">

@@ -5,7 +5,7 @@ export const AGENT_LABELS = {
   codex: 'Codex',
   gemini: 'Gemini CLI',
   dsh: 'DeepSeek Harness',
-  grok: 'Grok',
+  grok: 'Grok CLI',
 }
 
 export const EXPECTED_AGENTS = ['claude', 'codex', 'dsh', 'grok', 'gemini']
