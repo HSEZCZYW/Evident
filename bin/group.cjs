@@ -4,6 +4,7 @@
 // 无隐式当前项目：绑定与解析都要求显式 --project / --group --thread。
 
 const group = require('../desktop/evident-group.cjs')
+const plan = require('../desktop/evident-plan.cjs')
 const { createHash } = require('node:crypto')
 const replySendId = (sendId, action, body) => 'r-' + createHash('sha256').update(String(sendId) + ':' + String(action) + ':' + String(body)).digest('hex').slice(0, 24)
 
@@ -41,6 +42,7 @@ module.exports = ({ CliError, parseArgs, requireOption, resolveProject }) => {
     if (!conn || !conn.origin || !conn.token) {
       return {
         async send() { throw new Error('未配置 OpenMaus 连接（EVIDENT_OM_ORIGIN / EVIDENT_OM_TOKEN）') },
+        async readWindow() { throw new Error('未配置 OpenMaus 连接，请检查本机配对与服务状态') },
         async read() { throw new Error('未配置 OpenMaus 连接（EVIDENT_OM_ORIGIN / EVIDENT_OM_TOKEN）') },
       }
     }
@@ -255,6 +257,86 @@ module.exports = ({ CliError, parseArgs, requireOption, resolveProject }) => {
         const messages = group.listGroupMessages(store, { threadId: opts.thread || '', projectId: opts.project || '' })
         return output({ bindings, messages }, JSON.stringify({ bindings, messages }, null, 2))
       } finally { store.close() }
+    },
+  })
+
+  commands.push({
+    name: 'group plan',
+    usage: 'evident group plan --group ID --thread ID [--authorized] [--apply] [--reserve N] [--subscription-remaining N | --subscription-unknown] [--window N] [--timeout-ms N] [--json]',
+    summary: '可控自动分工：按增量消息生成可预览调度计划，授权并额度通过后才执行，留下审计与检查点。',
+    options: { group: 'value', thread: 'value', authorized: 'boolean', apply: 'boolean', reserve: 'value', 'subscription-remaining': 'value', 'subscription-unknown': 'boolean', window: 'value', 'timeout-ms': 'value' },
+    mutates: true, maxPositionals: 0,
+    async run(ctx) {
+      const opts = ctx.parsed.values
+      const groupId = required(opts, 'group')
+      const threadId = required(opts, 'thread')
+      const { store, project, projectId } = resolveBoundProject(ctx, { group: groupId, thread: threadId })
+      let planStore, unlock
+      try {
+        if (opts.apply) {
+          planStore = plan.openPlanStore(plan.planDbPath(ctx.db))
+          unlock = plan.acquirePlanLock(planStore, groupId, threadId)
+        }
+        const reserve = opts.reserve === undefined ? 0 : Number(opts.reserve)
+        if (!Number.isFinite(reserve) || reserve < 0 || reserve > 100 || (opts.reserve !== undefined && !String(opts.reserve).trim())) {
+          throw usageError('--reserve 应为 0 到 100 之间的百分比')
+        }
+        const subscription = opts['subscription-unknown'] === true
+          ? { known: false }
+          : (String(opts['subscription-remaining'] ?? '').trim() !== ''
+            ? { known: true, remaining: Number(opts['subscription-remaining']) }
+            : { known: false })
+        const quota = plan.quotaFor(ctx.db, projectId, { subscription, reserve })
+        const http = await groupClient({ groupId, threadId })
+        const window = Number(opts.window ?? 50)
+        if (!Number.isInteger(window) || window < 1 || window > 50) throw usageError('--window 应为 1 到 50 的整数')
+        const timeoutMs = Number(opts['timeout-ms'] ?? 0)
+        if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) throw usageError('--timeout-ms 应为非负整数')
+        const read = await plan.readNewMessages(store, http, { groupId, threadId, window })
+        const authorized = opts.authorized === true
+        const built = plan.buildPlan({ groupId, threadId, projectId, project, messages: read.messages, recipients: read.recipients, resuming: Boolean(read.base), authorized, quota })
+        if (!opts.apply) {
+          const result = { applied: false, groupId, threadId, projectId, gap: read.gap, gapReason: read.gapReason, cursorFound: read.cursorFound, quota, authorized, ...built }
+          return output(result, '调度计划预览（添加 --apply 后执行）\n' + JSON.stringify(result, null, 2))
+        }
+        const executed = await plan.executePlan(store, planStore, {
+          groupId, threadId, projectId, project, jobs: ctx.store.jobs(projectId),
+          assignments: built.assignments, http,
+          timeoutMs,
+        })
+        const stopped = executed.audited.find((row) => ['failed', 'blocked'].includes(row.action))
+        const applied = executed.dispatched.length > 0
+        const result = { applied, groupId, threadId, projectId, gap: read.gap, gapReason: read.gapReason, cursorFound: read.cursorFound, quota, assignments: built.assignments, ...executed }
+        const summary = { groupId, threadId, projectId, gap: read.gap, gapReason: read.gapReason, dispatched: executed.dispatched, audited: executed.audited, timedOut: executed.timedOut }
+        const head = (!read.cursorFound ? '未执行，历史消息有缺口'
+          : executed.timedOut ? '已暂停，从检查点续（超时）'
+          : stopped ? '已暂停，' + (stopped.reason || '派发失败')
+          : applied ? '已执行' : '没有新任务派发') + '\n'
+        return output(result, head + JSON.stringify(summary, null, 2))
+      } finally {
+        unlock?.()
+        planStore?.close()
+        store.close()
+      }
+    },
+  })
+
+  commands.push({
+    name: 'group audit',
+    usage: 'evident group audit --group ID --thread ID [--json]',
+    summary: '列出自动分工的指派与审计记录。',
+    options: { group: 'value', thread: 'value' },
+    mutates: false, maxPositionals: 0,
+    run(ctx) {
+      const opts = ctx.parsed.values
+      const groupId = required(opts, 'group')
+      const threadId = required(opts, 'thread')
+      const planStore = plan.openPlanStore(plan.planDbPath(ctx.db))
+      try {
+        const assignments = plan.listAssignments(planStore, { groupId, threadId })
+        const audit = plan.listAudit(planStore, { groupId, threadId })
+        return output({ assignments, audit }, JSON.stringify({ assignments, audit }, null, 2))
+      } finally { planStore.close() }
     },
   })
 

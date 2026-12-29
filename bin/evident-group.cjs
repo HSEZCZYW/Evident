@@ -56,6 +56,10 @@ function createGroupClient({ origin, token, groupId, threadId, fetchImpl = globa
     async send({ text, sendId, mentions = [] }) {
       if (typeof text !== 'string' || !text.trim() || text.length > 10000) throw Error('消息无效')
       const { group, memberIds, bots } = await members()
+      if (sendId?.startsWith("plan-")) {
+        const bot = bots.find((b) => b.id === mentions[0])
+        if (!bot || bot.hidden || mentions.length !== 1 || !text.startsWith("@" + bot.name + " ")) throw Error("计划收件人已变更，请重新预览")
+      }
       for (const m of mentions) {
         if (!memberIds.includes(m)) throw Error('收件人不是群成员：' + m)
       }
@@ -84,6 +88,19 @@ function createGroupClient({ origin, token, groupId, threadId, fetchImpl = globa
       if (!after) return rows.map(publicMessage)
       const idx = rows.findIndex((m) => m.id === after)
       return rows.slice(idx + 1).map(publicMessage)
+    },
+    // 增量回读（带游标归属）：after 为空或在本页内 → 返回游标之后的消息；after 非空且不在本页 → 不把整页当新消息。
+    async readWindow({ after, limit = 50 } = {}) {
+      const { memberIds, bots } = await members()
+      const recipients = bots.filter((bot) => memberIds.includes(bot.id) && !bot.hidden).map(({ id, name }) => ({ id, name }))
+      const rows = (await history()).slice(-limit)
+      const idx = after ? rows.findIndex((m) => m.id === after) : -1
+      const cursorFound = !after || idx >= 0
+      // 保留原始行定位游标，只有用户自己写的文本能进入计划。
+      const messages = cursorFound ? rows.slice(idx + 1)
+        .filter((m) => m.id && m.role === 'user' && m.kind === 'text' && !m.from?.botId && m.text)
+        .map(publicMessage) : []
+      return { messages, recipients, cursorFound, full: rows.length >= limit }
     },
   }
 }
