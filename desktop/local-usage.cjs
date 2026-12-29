@@ -12,6 +12,9 @@ function candidateRoots() {
   const roots = []
   if (process.env.EVIDENT_CCUSAGE_ROOT) roots.push(path.resolve(process.env.EVIDENT_CCUSAGE_ROOT))
   roots.push(path.join(__dirname, '..', '.local', 'ccusage-local'))
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    roots.push(path.join(process.env.LOCALAPPDATA, 'Evident', 'ccusage-local'))
+  }
   if (process.execPath) roots.push(path.join(path.dirname(process.execPath), 'ccusage-local'))
   if (process.resourcesPath) roots.push(path.join(process.resourcesPath, 'ccusage-local'))
   return [...new Set(roots)]
@@ -77,7 +80,7 @@ function missingPayload(reason) {
     generatedAt: '',
     tool: TOOL_LABEL,
     warnings: [reason],
-    sourcesHint: '开发工作区默认读取 .local/ccusage-local/reports 下的离线快照。打包版不会内置该目录。',
+    sourcesHint: '开发版读取工作区的离线快照。Windows 安装版也可读取 %LOCALAPPDATA%\\Evident\\ccusage-local 下的快照。',
   }
 }
 
